@@ -32,7 +32,7 @@ def run_daemon(mocker):
     """
 
     def run(
-        driver=None,
+        drivers=None,
         iterations=100,
         sleep_time=10,
         max_failed_retries=10,
@@ -49,7 +49,9 @@ def run_daemon(mocker):
 
         mocker.patch("media_sync_daemon.time.sleep", side_effect=fake_sleep)
         try:
-            media_sync_daemon.run_daemon(driver, sleep_time, max_failed_retries)
+            if drivers is None:
+                drivers = [(project, None) for project in config.projects]
+            media_sync_daemon.run_daemon(drivers, sleep_time, max_failed_retries)
         except StopDaemon:
             return sleeps, False
         except SystemExit:
@@ -64,7 +66,7 @@ def sync_mocks(mocker, tmp_path):
     unless it fails with an error from `download_errors` list"""
     config.update(
         {
-            "MERGIN__PROJECT_NAME": "workspace/project",
+            "PROJECTS": [{"project_name": "workspace/project"}],
             "WORKING_DIR": str(tmp_path / "work"),
         }
     )
@@ -75,10 +77,10 @@ def sync_mocks(mocker, tmp_path):
     }
     download_errors = []
 
-    def download(mc):
+    def download(mc, project):
         if download_errors:
             raise download_errors.pop(0)
-        os.makedirs(project_dir())
+        os.makedirs(project_dir(project))
 
     return mocker.Mock(
         mc=mc,
@@ -261,14 +263,16 @@ def _setup_daemon_sync(tmp_path, project_name):
     full_project_name = WORKSPACE + "/" + project_name
     config.update(
         {
-            "MERGIN__PROJECT_NAME": full_project_name,
+            "PROJECTS": [
+                {"project_name": full_project_name, "dest": str(tmp_path / "driver")}
+            ],
             "WORKING_DIR": str(tmp_path / "work"),
             "DRIVER": "local",
-            "LOCAL__DEST": str(tmp_path / "driver"),
             "ALLOWED_EXTENSIONS": ["jpg"],
         }
     )
-    return full_project_name, create_driver(config)
+    project = config.projects[0]
+    return full_project_name, [(project, create_driver(config, project))]
 
 
 def test_daemon_recovers_from_missing_project(
@@ -277,7 +281,7 @@ def test_daemon_recovers_from_missing_project(
     """Integration test with real server: project does not exist when the daemon starts,
     the download is retried without logging in again and files are synced once the project is created
     """
-    full_project_name, driver = _setup_daemon_sync(tmp_path, "mediasync_test_daemon")
+    full_project_name, drivers = _setup_daemon_sync(tmp_path, "mediasync_test_daemon")
     cleanup(mc, full_project_name, [])
 
     def create_project(sleep_count):
@@ -287,7 +291,7 @@ def test_daemon_recovers_from_missing_project(
     login = mocker.spy(MerginClient, "login")
 
     sleeps, exited = run_daemon(
-        driver, iterations=4, max_failed_retries=5, on_sleep=create_project
+        drivers, iterations=4, max_failed_retries=5, on_sleep=create_project
     )
 
     assert not exited
@@ -301,7 +305,7 @@ def test_daemon_recovers_from_rejected_token(
 ):
     """Integration test with real server: the server starts rejecting the auth token
     of the running daemon, the daemon logs in again and continues syncing."""
-    full_project_name, driver = _setup_daemon_sync(tmp_path, "mediasync_test_token")
+    full_project_name, drivers = _setup_daemon_sync(tmp_path, "mediasync_test_token")
     prepare_mergin_project(mc, full_project_name)
     login = mocker.spy(MerginClient, "login")
     create_client = mocker.spy(media_sync_daemon, "create_mergin_client")
@@ -314,7 +318,7 @@ def test_daemon_recovers_from_rejected_token(
                 daemon_mc._auth_session["token"][:-4] + "abcd"
             )
 
-    sleeps, exited = run_daemon(driver, iterations=3, on_sleep=invalidate_token)
+    sleeps, exited = run_daemon(drivers, iterations=3, on_sleep=invalidate_token)
 
     assert not exited
     assert sleeps == [10, 10, 10]

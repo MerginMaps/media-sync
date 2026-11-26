@@ -40,8 +40,11 @@ To store data in Google Drive, use the following settings:
 ```yaml
 google_drive:
   service_account_file: path/to/your/service_account_file.json
-  folder: your_folder_name
   share_with: [email1@example.com, email2@example.com]
+
+projects:
+  - project_name: workspace/project
+    folder: your_folder_name
 ```
 
 This creates a `folder` in Google Drive under the `Service account`, accessible only by this specific user. To make it available to other users, use the `share_with` setting. The folder will be shared with all the email addresses specified in the list (the emails need to be Google Emails - business or free). Every user will have the same access rights as the user who created the folder and can create and delete files in the folder. For users with whom the folder is shared, it will be listed in their Google Drive under the `Shared with me` section.

@@ -15,6 +15,7 @@ import uuid
 import pytest
 
 from config import config, resolve_s3_config
+from dynaconf.utils.boxing import DynaBox
 from drivers import S3Driver, DriverError
 
 from .conftest import (
@@ -56,7 +57,7 @@ def test_s3_driver_server():
     subpath = f"test-{uuid.uuid4().hex[:8]}"
     _configure(bucket, bucket_subpath=subpath)
 
-    driver = S3Driver(config)
+    driver = S3Driver(config, DynaBox({"project_name": "ws/p"}))
     dest = driver.upload_file(os.path.join(TEST_DATA_DIR, "img1.png"), "img1.png")
     dest_jpg = driver.upload_file(
         os.path.join(TEST_DATA_DIR, "images", "img2.jpg"), "images/img2.jpg"
@@ -74,4 +75,4 @@ def test_s3_driver_server_missing_bucket():
     """Missing bucket is reported when it should not be created"""
     _configure(f"missing-{uuid.uuid4().hex[:8]}", create_bucket=False)
     with pytest.raises(DriverError, match="does not exist"):
-        S3Driver(config)
+        S3Driver(config, DynaBox({"project_name": "ws/p"}))

@@ -17,6 +17,7 @@ from mergin import ClientError, MerginClient
 
 import media_sync
 from config import config, project_dir
+from dynaconf.utils.boxing import DynaBox
 
 
 def _create_test_token(label: str, validity_hours: float = 12) -> str:
@@ -43,7 +44,6 @@ def token_config(tmp_path):
             "MERGIN__URL": "https://mergin.example.com",
             "MERGIN__USERNAME": "user",
             "MERGIN__PASSWORD": "pwd",
-            "MERGIN__PROJECT_NAME": "workspace/project",
             "WORKING_DIR": str(tmp_path),
         }
     )
@@ -112,13 +112,14 @@ def test_stored_token_is_shared_by_projects(token_config, mergin_client):
     is downloaded again and it is reused for other projects in the same working directory
     """
     media_sync.create_mergin_client()
-    config.update({"MERGIN__PROJECT_NAME": "workspace/another_project"})
 
     mc = media_sync.create_mergin_client()
 
     assert mc._auth_session["token"] == NEW_TOKEN
     assert _logins(mergin_client) == 1
-    assert not os.path.exists(project_dir())
+    assert not os.path.exists(
+        project_dir(DynaBox({"project_name": "workspace/project"}))
+    )
 
 
 @pytest.mark.parametrize(

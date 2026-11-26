@@ -59,21 +59,39 @@ def retry_wait_time(
     return min(wait_time, max(sleep_time, max_wait))
 
 
-def run_sync_cycle(mc, driver):
-    """Download the project if it is not present yet or pull changes, then sync media files"""
-    if not os.path.exists(project_dir()):
-        logger.info(
-            "Project directory not found. Downloading from Mergin maps server..."
-        )
-        files_to_sync = mc_download(mc)
-    else:
-        logger.info("Pulling changes from Mergin maps server...")
-        files_to_sync = mc_pull(mc)
-    media_sync_push(mc, driver, files_to_sync)
-    logger.info("Sync complete.")
+def run_sync_cycle(mc, drivers):
+    """Sync all projects. Download the project if it is not present yet or pull changes, then sync media files.
+
+    Failure of one project does not prevent syncing the others, MediaSyncError is raised at the end
+    if any of the projects failed.
+
+    :param drivers: list of (project settings, driver) tuples
+    """
+    failed = []
+    for project, driver in drivers:
+        name = project.project_name
+        try:
+            if not os.path.exists(project_dir(project)):
+                logger.info(
+                    f"Project {name}: directory not found. Downloading from Mergin maps server..."
+                )
+                files_to_sync = mc_download(mc, project)
+            else:
+                logger.info(
+                    f"Project {name}: pulling changes from Mergin maps server..."
+                )
+                files_to_sync = mc_pull(mc, project)
+            media_sync_push(mc, driver, project, files_to_sync)
+            logger.info(f"Project {name}: sync complete.")
+        except MediaSyncError as e:
+            logger.error(f"Project {name}: media sync error: {e}")
+            failed.append(name)
+
+    if failed:
+        raise MediaSyncError(f"Sync failed for projects: {', '.join(failed)}")
 
 
-def run_daemon(driver, sleep_time: int, max_failed_retries: int) -> None:
+def run_daemon(drivers, sleep_time: int, max_failed_retries: int) -> None:
     """Keep syncing until killed. Failures (including login and initial download) are retried within
     this process with exponential backoff instead of exiting, so the daemon does not
     log in again on every restart by the container / service manager.
@@ -97,7 +115,7 @@ def run_daemon(driver, sleep_time: int, max_failed_retries: int) -> None:
                 logger.info("Logging in to Mergin maps server...")
                 mc = create_mergin_client()
 
-            run_sync_cycle(mc, driver)
+            run_sync_cycle(mc, drivers)
             started = True
 
             if auth_token_expires_soon(mc):
@@ -191,13 +209,17 @@ def main():
         "daemon.max_failed_retries", default=DEFAULT_MAX_FAILED_RETRIES, cast="@int"
     )
 
-    try:
-        driver = create_driver(config)
-    except DriverError as e:
-        handle_error_and_exit(f"Driver error: {e}")
+    drivers = []
+    for project in config.projects:
+        try:
+            drivers.append((project, create_driver(config, project)))
+        except DriverError as e:
+            handle_error_and_exit(
+                f"Driver error in project {project.project_name}: {e}"
+            )
 
     logger.info("Entering sync loop...")
-    run_daemon(driver, sleep_time, max_failed_retries)
+    run_daemon(drivers, sleep_time, max_failed_retries)
 
 
 if __name__ == "__main__":

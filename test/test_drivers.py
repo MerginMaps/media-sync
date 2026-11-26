@@ -10,6 +10,7 @@ import pytest
 from botocore.exceptions import ClientError
 
 from config import config, resolve_s3_config
+from dynaconf.utils.boxing import DynaBox
 import drivers
 from drivers import S3Driver, DriverError, guess_content_type
 
@@ -31,7 +32,7 @@ def _s3_driver(**settings):
     config.update({"DRIVER": "s3", "S3__BUCKET": "bucket"})
     config.update({f"S3__{key.upper()}": value for key, value in settings.items()})
     resolve_s3_config(config)
-    return S3Driver(config)
+    return S3Driver(config, DynaBox({"project_name": "ws/p"}))
 
 
 @pytest.mark.parametrize(
@@ -189,7 +190,7 @@ def test_s3_driver_legacy_minio_settings(
     config.update({"DRIVER": "minio", "MINIO__BUCKET": "bucket"})
     config.update({f"MINIO__{key.upper()}": value for key, value in settings.items()})
     resolve_s3_config(config)
-    driver = S3Driver(config)
+    driver = S3Driver(config, DynaBox({"project_name": "ws/p"}))
 
     client_kwargs = drivers.boto3.client.call_args.kwargs
     assert client_kwargs["endpoint_url"] == endpoint_url

@@ -37,7 +37,7 @@ aws s3api put-bucket-policy --bucket my-media-bucket --policy '{
 }'
 ```
 
-If you do not want a public bucket, you can serve the files e.g. through CloudFront and set `S3__PUBLIC_URL` to its URL.
+If you do not want a public bucket, you can serve the files e.g. through CloudFront and set `s3.public_url` to its URL.
 
 ## 3. Create credentials for media-sync
 
@@ -60,22 +60,23 @@ aws iam put-user-policy --user-name mergin-media-sync --policy-name media-sync-b
 aws iam create-access-key --user-name mergin-media-sync
 ```
 
-Note `AccessKeyId` and `SecretAccessKey` from the output and use them as `S3__ACCESS_KEY` and `S3__SECRET_KEY`.
+Note `AccessKeyId` and `SecretAccessKey` from the output and use them as `s3.access_key` and `s3.secret_key`.
 
 If you run media-sync on AWS (e.g. EC2 or ECS), you can attach the same policy to its IAM role instead and leave
-`S3__ACCESS_KEY` and `S3__SECRET_KEY` empty - the [default AWS credentials chain](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html) is used then.
+`s3.access_key` and `s3.secret_key` empty - the [default AWS credentials chain](https://boto3.amazonaws.com/v1/documentation/api/latest/guide/credentials.html) is used then.
 
 ## 4. Configure media-sync
 
 Use the bucket with these settings (the bucket already exists, so media-sync does not need to create it):
 
-```shell
-  -e DRIVER=s3 \
-  -e S3__BUCKET=my-media-bucket \
-  -e S3__REGION=eu-west-1 \
-  -e S3__ACCESS_KEY=<AccessKeyId> \
-  -e S3__SECRET_KEY=<SecretAccessKey> \
-  -e S3__CREATE_BUCKET=false \
+```yaml
+driver: s3
+s3:
+  bucket: my-media-bucket
+  region: eu-west-1
+  access_key: <AccessKeyId>
+  secret_key: <SecretAccessKey>
+  create_bucket: false
 ```
 
 See [Using Media Sync](using.md#using-s3-backend) for all S3 settings.

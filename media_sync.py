@@ -39,54 +39,54 @@ def _quote_identifier(identifier):
     return '"' + identifier + '"'
 
 
-def _get_project_version():
+def _get_project_version(project):
     """Returns the current version of the project"""
-    mp = MerginProject(project_dir())
+    mp = MerginProject(project_dir(project))
     return mp.version()
 
 
-def _check_has_working_dir():
-    if not os.path.exists(project_dir()):
+def _check_has_working_dir(project):
+    if not os.path.exists(project_dir(project)):
         raise MediaSyncError(
-            "The project working directory does not exist: " + project_dir()
+            "The project working directory does not exist: " + project_dir(project)
         )
 
-    if not os.path.exists(os.path.join(project_dir(), ".mergin")):
+    if not os.path.exists(os.path.join(project_dir(project), ".mergin")):
         raise MediaSyncError(
             "The project working directory does not seem to contain Mergin project: "
-            + project_dir()
+            + project_dir(project)
         )
 
 
-def _get_untracked_files(mp):
+def _get_untracked_files(mp, project):
     """Returns files (relative paths) in the working directory which are not project files"""
     project_files = {f["path"] for f in mp.files()}
     untracked = set()
-    for root, dirs, files in os.walk(project_dir()):
+    for root, dirs, files in os.walk(project_dir(project)):
         dirs[:] = [d for d in dirs if d != ".mergin"]
         for f in files:
             if mp.ignore_file(f):
                 continue
-            path = os.path.relpath(os.path.join(root, f), project_dir())
+            path = os.path.relpath(os.path.join(root, f), project_dir(project))
             path = pathlib.Path(path).as_posix()
             if path not in project_files:
                 untracked.add(path)
     return untracked
 
 
-def _check_pending_changes():
+def _check_pending_changes(project):
     """Check working directory contains only changes left by an interrupted sync (e.g. failed push),
     otherwise it was probably modified manually.
     """
-    mp = MerginProject(project_dir())
+    mp = MerginProject(project_dir(project))
     status_push = mp.get_push_changes()
-    reference_files = {ref.file for ref in config.references if ref.file}
+    reference_files = {ref.file for ref in project.references if ref.file}
     unexpected_updated = [
         f for f in status_push["updated"] if f["path"] not in reference_files
     ]
     # media files are removed only in the move mode
     removed_media = (
-        _get_media_sync_files(status_push["removed"])
+        _get_media_sync_files(status_push["removed"], project)
         if config.operation_mode == "move"
         else []
     )
@@ -101,7 +101,7 @@ def _check_pending_changes():
         )
 
 
-def _get_media_sync_files(files):
+def _get_media_sync_files(files, project):
     """Return files relevant to media sync from project files"""
     allowed_extensions = config.allowed_extensions
     files_to_upload = [
@@ -110,20 +110,20 @@ def _get_media_sync_files(files):
         if os.path.splitext(f["path"])[1].lstrip(".") in allowed_extensions
     ]
     # filter out files which are not under particular directory in mergin project
-    if "base_path" in config and config.base_path:
+    if project.get("base_path"):
         filtered_files = [
-            f for f in files_to_upload if f["path"].startswith(config.base_path)
+            f for f in files_to_upload if f["path"].startswith(project.base_path)
         ]
         files_to_upload = filtered_files
     return files_to_upload
 
 
-def _get_include_filter():
+def _get_include_filter(project):
     """Returns sparse checkout include filter (glob patterns), so that only files relevant
     to media sync are downloaded - media files and geopackages with references"""
-    base_path = glob.escape(config.base_path) if config.get("base_path") else ""
+    base_path = glob.escape(project.base_path) if project.get("base_path") else ""
     include = [f"{base_path}*.{glob.escape(ext)}" for ext in config.allowed_extensions]
-    include += [glob.escape(ref.file) for ref in config.references if ref.file]
+    include += [glob.escape(ref.file) for ref in project.references if ref.file]
     return sorted(set(include))
 
 
@@ -257,92 +257,92 @@ def create_mergin_client():
         raise MediaSyncError("Mergin client error: " + str(e))
 
 
-def mc_download(mc):
+def mc_download(mc, project):
     """Clone mergin project to local dir
     :param mc: mergin client instance
     :return: list(dict) list of project files metadata
     """
     logger.info("Downloading project from Mergin server ...")
-    if os.path.exists(project_dir()):
+    if os.path.exists(project_dir(project)):
         raise MediaSyncError(
-            "The project working directory already exists: " + project_dir()
+            "The project working directory already exists: " + project_dir(project)
         )
     try:
         mc.download_project(
-            config.mergin.project_name,
-            project_dir(),
-            include=_get_include_filter(),
+            project.project_name,
+            project_dir(project),
+            include=_get_include_filter(project),
         )
     except Exception as e:
         # remove partially downloaded project, otherwise it would be pulled next time instead of new download
-        shutil.rmtree(project_dir(), ignore_errors=True)
+        shutil.rmtree(project_dir(project), ignore_errors=True)
         if isinstance(e, (ClientError, LoginError)):
             # this could be e.g. DNS error
             raise MediaSyncError("Mergin client error on download: " + str(e))
         raise
-    mp = MerginProject(project_dir())
-    logger.info(f"Downloaded {_get_project_version()} from Mergin")
-    files_to_upload = _get_media_sync_files(mp.inspect_files())
+    mp = MerginProject(project_dir(project))
+    logger.info(f"Downloaded {_get_project_version(project)} from Mergin")
+    files_to_upload = _get_media_sync_files(mp.inspect_files(), project)
     return files_to_upload
 
 
-def mc_pull(mc):
+def mc_pull(mc, project):
     """Pull latest version to synchronize with local dir
     :param mc: mergin client instance
     :return: list(dict) list of project files metadata
     """
     logger.info("Pulling from mergin server ...")
     # changes left by interrupted sync (e.g. failed push) are rebased on server changes and pushed
-    _check_pending_changes()
-    if mc.has_unfinished_pull(project_dir()):
+    _check_pending_changes(project)
+    if mc.has_unfinished_pull(project_dir(project)):
         # previous pull failed in the final stage (e.g. locked file), resolving it would only move
         # local changes to conflicted copies, so it is checked above they are made by media sync
         logger.info("Previous pull was not finished, downloading project again ...")
-        return _download_again(mc)
+        return _download_again(mc, project)
 
-    mp = MerginProject(project_dir())
-    if mp.file_filter().get("include") != _get_include_filter():
+    mp = MerginProject(project_dir(project))
+    if mp.file_filter().get("include") != _get_include_filter(project):
         # configuration has changed (or project was downloaded without filter by older version)
         logger.info(
             "Files to sync have changed in configuration, downloading project again ..."
         )
-        return _download_again(mc)
+        return _download_again(mc, project)
 
     local_version = mp.version()
-    files_to_upload = _pull_changes(mc)
+    files_to_upload = _pull_changes(mc, project)
 
-    version = _get_project_version()
+    version = _get_project_version(project)
     # server version has not changed since last pull
     if version == local_version:
         logger.info("No changes on Mergin.")
     else:
         logger.info("Pulled new version from Mergin: " + version)
 
-    return files_to_upload + _push_changes(mc)
+    return files_to_upload + _push_changes(mc, project)
 
 
-def _download_again(mc):
+def _download_again(mc, project):
     """Remove working directory and download project again. Local changes are made only by media sync
     (see _check_pending_changes) and they are recreated - all media files are synced again.
     :param mc: mergin client instance
     :return: list(dict) list of project files metadata
     """
-    shutil.rmtree(project_dir())
-    return mc_download(mc)
+    shutil.rmtree(project_dir(project))
+    return mc_download(mc, project)
 
 
-def _pull_changes(mc):
+def _pull_changes(mc, project):
     """Pull latest version, local changes are rebased on top of server changes.
     If rebase fails, project is downloaded again.
     :param mc: mergin client instance
     :return: list(dict) media files to be synced
     """
-    untracked_files = _get_untracked_files(MerginProject(project_dir()))
+    untracked_files = _get_untracked_files(MerginProject(project_dir(project)), project)
     try:
         # pull changes are limited to files in sparse checkout filter
-        status_pull, _, _ = mc.project_status(project_dir())
+        status_pull, _, _ = mc.project_status(project_dir(project))
         # pull even if there are no relevant changes, to keep local version up to date for push
-        conflicts = mc.pull_project(project_dir())
+        conflicts = mc.pull_project(project_dir(project))
     except (ClientError, LoginError) as e:
         raise MediaSyncError("Mergin client error on pull: " + str(e))
     if conflicts:
@@ -351,11 +351,12 @@ def _pull_changes(mc):
             + str(conflicts)
             + "), downloading project again ..."
         )
-        return _download_again(mc)
+        return _download_again(mc, project)
     # other new files than conflicted copies are edit conflict files - rebase was successful,
     # but the same feature was modified also on server and local changes won
     new_edit_conflicts = sorted(
-        _get_untracked_files(MerginProject(project_dir())) - untracked_files
+        _get_untracked_files(MerginProject(project_dir(project)), project)
+        - untracked_files
     )
     # in the move mode, local removal of a reference wins over the reference to a new file set on server,
     # the new file is synced, but no feature references it
@@ -365,10 +366,10 @@ def _pull_changes(mc):
             "please check references to media files manually: "
             + str(new_edit_conflicts)
         )
-    return _get_media_sync_files(status_pull["added"] + status_pull["updated"])
+    return _get_media_sync_files(status_pull["added"] + status_pull["updated"], project)
 
 
-def _push_changes(mc):
+def _push_changes(mc, project):
     """Push changes to mergin back (with changed references and removed files) if applicable.
     If server has a newer version, pull it (rebase) and try again.
     :param mc: mergin client instance
@@ -376,7 +377,7 @@ def _push_changes(mc):
     """
     files_to_upload = []
     for attempt in range(1, SYNC_ATTEMPTS + 1):
-        status_push = MerginProject(project_dir()).get_push_changes()
+        status_push = MerginProject(project_dir(project)).get_push_changes()
         if status_push["added"]:
             raise MediaSyncError(
                 "Mergin client error on push: There are changes to be added - it should never happen"
@@ -385,8 +386,10 @@ def _push_changes(mc):
         if not (status_push["updated"] or status_push["removed"]):
             return files_to_upload
         try:
-            mc.push_project(project_dir())
-            logger.info("Pushed new version to Mergin: " + _get_project_version())
+            mc.push_project(project_dir(project))
+            logger.info(
+                "Pushed new version to Mergin: " + _get_project_version(project)
+            )
             return files_to_upload
         except (ClientError, LoginError) as e:
             # this could be either because of some temporal error (network, server lock)
@@ -399,12 +402,12 @@ def _push_changes(mc):
                 raise MediaSyncError("Mergin client error on push: " + str(e))
             logger.warning(f"Unable to push ({e}), going to pull and try again ...")
         time.sleep(SYNC_ATTEMPT_WAIT)
-        files_to_upload += _pull_changes(mc)
+        files_to_upload += _pull_changes(mc, project)
 
 
-def _update_references(files):
+def _update_references(project, files):
     """Update references to media files in reference table"""
-    for ref in config.references:
+    for ref in project.references:
         reference_config = [
             ref.file,
             ref.table,
@@ -414,7 +417,7 @@ def _update_references(files):
         if not all(reference_config):
             return
 
-        gpkg_path = os.path.join(project_dir(), ref.file)
+        gpkg_path = os.path.join(project_dir(project), ref.file)
         if not os.path.exists(gpkg_path):
             raise MediaSyncError(f"Reference file not found in project: {ref.file}")
 
@@ -445,26 +448,26 @@ def _update_references(files):
             raise MediaSyncError("SQLITE error: " + str(e))
 
 
-def media_sync_push(mc, driver, files):
+def media_sync_push(mc, driver, project, files):
     if not files:
         return
-    _check_has_working_dir()
+    _check_has_working_dir(project)
     # media files pulled from server when push is retried need to be synced too
     while files:
-        _sync_files(driver, files)
-        files = _push_changes(mc)
+        _sync_files(driver, project, files)
+        files = _push_changes(mc, project)
 
     logger.info("Sync finished")
 
 
-def _sync_files(driver, files):
+def _sync_files(driver, project, files):
     """Upload media files to external drive and update references to them"""
     logger.info("Synchronizing files with external drive...")
     migrated_files = {}
 
     # TODO make async and parallel for better performance
     for file in files:
-        src = os.path.join(project_dir(), file["path"])
+        src = os.path.join(project_dir(project), file["path"])
         if not os.path.exists(src):
             logger.warning("Missing local file: " + str(file["path"]))
             continue
@@ -479,13 +482,27 @@ def _sync_files(driver, files):
             continue
 
     # update reference table (if applicable)
-    _update_references(migrated_files)
+    _update_references(project, migrated_files)
 
     # remove from local dir if move mode
     if config.operation_mode == "move":
         for file in migrated_files.keys():
-            src = os.path.join(project_dir(), file)
+            src = os.path.join(project_dir(project), file)
             os.remove(src)
+
+
+def sync_project(mc, driver, project):
+    """Download or pull the project and sync its media files with the external drive"""
+    if os.path.exists(project_dir(project)):
+        files_to_sync = mc_pull(mc, project)
+    else:
+        files_to_sync = mc_download(mc, project)
+
+    if not files_to_sync:
+        logger.info(f"No files to sync for '{project.project_name}'")
+        return
+
+    media_sync_push(mc, driver, project, files_to_sync)
 
 
 def main():
@@ -496,29 +513,32 @@ def main():
     except ConfigError as e:
         handle_error_and_exit(e)
 
-    try:
-        driver = create_driver(config)
-    except DriverError as e:
-        handle_error_and_exit(e)
+    drivers = []
+    for project in config.projects:
+        try:
+            drivers.append((project, create_driver(config, project)))
+        except DriverError as e:
+            handle_error_and_exit(f"Project '{project.project_name}': {e}")
 
     try:
         logger.info("Logging in to Mergin...")
         mc = create_mergin_client()
-        # initialize or pull changes to sync with latest project version
-        if os.path.exists(project_dir()):
-            files_to_sync = mc_pull(mc)
-        else:
-            files_to_sync = mc_download(mc)
-
-        if not files_to_sync:
-            logger.info("No files to sync")
-            return
-
-        # sync media files with external driver
-        media_sync_push(mc, driver, files_to_sync)
-        logger.info("== Media sync done! ==")
     except MediaSyncError as err:
         handle_error_and_exit(err)
+
+    # failure of one project does not prevent syncing the others
+    errors = []
+    for project, driver in drivers:
+        logger.info(f"Syncing project '{project.project_name}'")
+        try:
+            sync_project(mc, driver, project)
+        except MediaSyncError as err:
+            logger.error(f"Project '{project.project_name}': {err}")
+            errors.append(project.project_name)
+
+    if errors:
+        handle_error_and_exit(f"Sync failed for projects: {', '.join(errors)}")
+    logger.info("== Media sync done! ==")
 
 
 if __name__ == "__main__":

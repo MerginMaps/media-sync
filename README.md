@@ -5,6 +5,8 @@ Sync works in two modes, in COPY mode, where media files are only copied to exte
 
 ![Overview](docs/images/overview.png)
 
+**IMPORTANT**: Multiple Mergin Maps projects can be synced by one instance. Projects are defined in the `projects` list in `config.yaml` (`mergin.project_name`, `references` and `local.dest` are no longer supported). See [Using Media Sync](docs/using.md).
+
 ## Getting started
 
 There are three steps to get Media Sync up and running:

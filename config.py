@@ -21,9 +21,12 @@ config = Dynaconf(
 )
 
 
-def project_dir() -> str:
-    """Return the local working directory (project checkout): ``<working_dir>/<project name>``"""
-    return os.path.join(config.working_dir, config.mergin.project_name.split("/")[-1])
+def project_dir(project) -> str:
+    """Return the local working directory (project checkout) of a project: ``<working_dir>/<workspace>/<project>``
+
+    :param project: project settings (item of ``projects`` list in config)
+    """
+    return os.path.join(config.working_dir, *project.project_name.split("/"))
 
 
 class ConfigError(Exception):
@@ -73,18 +76,54 @@ def resolve_s3_config(config):
         config.set(f"s3.{key}", config.as_bool(f"s3.{key}"))
 
 
+def _validate_project(config, project, index):
+    """Validate a single project entry inside the projects list."""
+    name = project.get("project_name")
+    if not name:
+        raise ConfigError(f"Config error: Project #{index} is missing 'project_name'")
+    if name.count("/") != 1 or not all(name.split("/")):
+        raise ConfigError(
+            f"Config error: Project #{index} name '{name}' must be in the form 'workspace/project'"
+        )
+
+    if config.driver == DriverType.LOCAL and not project.get("dest"):
+        raise ConfigError(
+            f"Config error: Project '{name}' is missing 'dest' for local driver"
+        )
+
+    if config.driver == DriverType.GOOGLE_DRIVE and not project.get("folder"):
+        raise ConfigError(
+            f"Config error: Project '{name}' is missing 'folder' for google_drive driver"
+        )
+
+    if project.get("references") is None:
+        project.update({"references": []})
+
+    if not isinstance(project.references, list):
+        raise ConfigError(
+            f"Config error: Project '{name}': incorrect reference settings. Needs to be list of references."
+        )
+
+    for ref in project.references:
+        if not all(
+            hasattr(ref, attr)
+            for attr in ["file", "table", "local_path_column", "driver_path_column"]
+        ):
+            raise ConfigError(
+                f"Config error: Project '{name}': incorrect media reference settings"
+            )
+
+
 def validate_config(config):
     """Validate config - make sure values are consistent"""
 
-    if not (
-        config.mergin.username and config.mergin.password and config.mergin.project_name
-    ):
+    if not (config.mergin.username and config.mergin.password):
         raise ConfigError("Config error: Incorrect mergin settings")
 
     if config.get("project_working_dir"):
         logger.warning(
             "'project_working_dir' setting is no longer supported and it is ignored, "
-            f"the project is downloaded to {project_dir()}"
+            f"projects are downloaded to {config.working_dir}"
         )
 
     if not (
@@ -97,9 +136,6 @@ def validate_config(config):
 
     if config.operation_mode not in ["move", "copy"]:
         raise ConfigError("Config error: Unsupported operation mode")
-
-    if config.driver == "local" and not config.local.dest:
-        raise ConfigError("Config error: Incorrect Local driver settings")
 
     if config.driver == DriverType.S3 or config.driver == DriverType.MINIO:
         resolve_s3_config(config)
@@ -119,23 +155,24 @@ def validate_config(config):
     if not (config.allowed_extensions and len(config.allowed_extensions)):
         raise ConfigError("Config error: Allowed extensions can not be empty")
 
-    if "references" not in config:
-        config.update({"references": []})
-
-    if config.references is None:
-        config.update({"references": []})
-
-    if not isinstance(config.references, list):
+    if config.mergin.get("project_name") or "references" in config:
         raise ConfigError(
-            "Config error: Incorrect reference settings. Needs to be list of references."
+            "Config error: 'mergin.project_name' and 'references' settings are no longer supported, "
+            "define them for each project in the 'projects' list"
         )
 
-    for ref in config.references:
-        if not all(
-            hasattr(ref, attr)
-            for attr in ["file", "table", "local_path_column", "driver_path_column"]
-        ):
-            raise ConfigError("Config error: Incorrect media reference settings")
+    projects = config.get("projects")
+    if not projects or not isinstance(projects, list):
+        raise ConfigError("Config error: No projects defined in 'projects' list")
+
+    names = set()
+    for index, project in enumerate(projects, start=1):
+        _validate_project(config, project, index)
+        if project.project_name in names:
+            raise ConfigError(
+                f"Config error: Project '{project.project_name}' is defined more than once"
+            )
+        names.add(project.project_name)
 
     if "daemon" in config and "max_failed_retries" in config.daemon:
         max_failed_retries = config.daemon.max_failed_retries
@@ -146,7 +183,6 @@ def validate_config(config):
 
     if config.driver == DriverType.GOOGLE_DRIVE and not (
         hasattr(config.google_drive, "service_account_file")
-        and hasattr(config.google_drive, "folder")
         and hasattr(config.google_drive, "share_with")
     ):
         raise ConfigError("Config error: Incorrect GoogleDrive driver settings")

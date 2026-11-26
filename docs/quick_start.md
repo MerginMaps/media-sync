@@ -35,25 +35,44 @@ Upload your project to Mergin Maps, either via [Mergin Maps plugin](https://gith
 You have now your project ready in Mergin Maps.
 
 ## 3. Start syncing
-Download and run media-sync docker image with configuration based on above (you will need to tweak that):
+Create `config.yaml` (you will need to tweak that):
 
-Note that you may need to escape some characters in your password or username
+```yaml
+allowed_extensions: [jpg, png]
+operation_mode: copy
+driver: s3
+
+mergin:
+  username: john
+  password: myStrongPassword
+
+s3:
+  bucket: my-media-bucket
+  region: eu-west-1
+  access_key: <AccessKeyId>
+  secret_key: <SecretAccessKey>
+  create_bucket: false
+
+projects:
+  - project_name: john-doe/media-sync
+    references:
+      - file: survey.gpkg
+        table: notes
+        local_path_column: photo
+        driver_path_column: external_url
+```
+
+You can add more projects to the `projects` list to sync them with the same bucket.
+
+Note that you may need to quote your password or username in the file if they contain special characters.
+
+Download and run media-sync docker image with the config file:
 
 ```shell
 docker run -it \
   --name mergin-media-sync \
-  -e MERGIN__USERNAME=john \
-  -e MERGIN__PASSWORD=myStrongPassword \
-  -e MERGIN__PROJECT_NAME=john-doe/media-sync \
-  -e DRIVER=s3 \
-  -e S3__BUCKET=my-media-bucket \
-  -e S3__REGION=eu-west-1 \
-  -e S3__ACCESS_KEY=<AccessKeyId> \
-  -e S3__SECRET_KEY=<SecretAccessKey> \
-  -e S3__CREATE_BUCKET=false \
-  -e OPERATION_MODE=copy \
-  -e REFERENCES="[{file='survey.gpkg', table='notes', local_path_column='photo', driver_path_column='external_url'}]" \
-  lutraconsulting/mergin-media-sync python3 media_sync_daemon.py
+  -v ${PWD}:/settings \
+  lutraconsulting/mergin-media-sync /settings/config.yaml
 ```
 
 and you should see photos copied from your Mergin Maps project to the bucket:
@@ -80,13 +99,13 @@ and your references in QGIS project are updated:
 | 1   | Tower Bridge | photos/Tower_Bridge.jpg | https://my-media-bucket.s3.eu-west-1.amazonaws.com/photos/Tower_Bridge.jpg |
 | 2   | Eiffel Tower | photos/Eiffel_Tower.jpg | https://my-media-bucket.s3.eu-west-1.amazonaws.com/photos/Eiffel_Tower.jpg |
 
-In `move` mode (`OPERATION_MODE=move`), photos are also removed from the Mergin Maps project and the `photo` column is cleared.
+In `move` mode (`operation_mode: move`), photos are also removed from the Mergin Maps project and the `photo` column is cleared.
 
-If you wish to specify folder within the bucket to store the files you can specify `S3__BUCKET_SUBPATH` variable
-ie. `S3__BUCKET_SUBPATH=MyFolder` to store files in `MyFolder` instead of root of the bucket.
+If you wish to specify folder within the bucket to store the files you can specify `bucket_subpath` of the project
+ie. `bucket_subpath: MyFolder` to store files in `MyFolder` instead of root of the bucket.
 
 In order to stop syncing simply stop docker container.
 
 ## Using S3-compatible storage
-Instead of AWS S3 you can use any S3-compatible storage by setting `S3__ENDPOINT`. See [S3-compatible storage](s3-compatible.md)
+Instead of AWS S3 you can use any S3-compatible storage by setting `s3.endpoint`. See [S3-compatible storage](s3-compatible.md)
 for how to run RustFS, Garage, SeaweedFS or Silo (community maintained MinIO fork) with media-sync.

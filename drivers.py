@@ -80,9 +80,9 @@ class Driver:
 class LocalDriver(Driver):
     """Driver to work with local drive, for testing purpose mainly"""
 
-    def __init__(self, config):
+    def __init__(self, config, project):
         super(LocalDriver, self).__init__(config)
-        self.dest = config.local.dest
+        self.dest = project.dest
 
         try:
             if not os.path.exists(self.dest):
@@ -105,12 +105,15 @@ class LocalDriver(Driver):
 class S3Driver(Driver):
     """Driver to handle connection to AWS S3 or S3-compatible server"""
 
-    def __init__(self, config):
+    def __init__(self, config, project):
         super(S3Driver, self).__init__(config)
         s3 = config.s3
 
         self.bucket = s3.bucket
-        self.bucket_subpath = s3.get("bucket_subpath") or None
+        # project specific subpath has precedence over the global one
+        self.bucket_subpath = (
+            project.get("bucket_subpath") or s3.get("bucket_subpath") or None
+        )
         addressing_style = s3.get("addressing_style") or "auto"
 
         endpoint_url = None
@@ -205,7 +208,7 @@ class S3Driver(Driver):
 class GoogleDriveDriver(Driver):
     """Driver to handle connection to Google Drive"""
 
-    def __init__(self, config):
+    def __init__(self, config, project):
         super(GoogleDriveDriver, self).__init__(config)
 
         try:
@@ -218,7 +221,7 @@ class GoogleDriveDriver(Driver):
                 "drive", "v3", credentials=self._credentials
             )
 
-            self._folder = config.google_drive.folder
+            self._folder = project.folder
             self._folder_id = self._folder_exists(self._folder)
 
             if not self._folder_id:
@@ -361,13 +364,13 @@ class GoogleDriveDriver(Driver):
         return emails_to_share_with
 
 
-def create_driver(config):
-    """Create driver object based on type defined in config"""
+def create_driver(config, project):
+    """Create driver object based on type defined in config and project-specific settings"""
     driver = None
     if config.driver == DriverType.LOCAL:
-        driver = LocalDriver(config)
+        driver = LocalDriver(config, project)
     elif config.driver in (DriverType.S3, DriverType.MINIO):
-        driver = S3Driver(config)
+        driver = S3Driver(config, project)
     elif config.driver == DriverType.GOOGLE_DRIVE:
-        driver = GoogleDriveDriver(config)
+        driver = GoogleDriveDriver(config, project)
     return driver

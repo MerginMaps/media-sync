@@ -9,10 +9,6 @@ mergin:
   url: https://app.merginmaps.com
   username: media-sync
   password: super-secret
-  project_name: media-sync/project
-
-local:
-  dest: /tmp/mediasync_copy
 
 # AWS S3 or S3-compatible storage (driver: s3)
 # Settings left empty here fall back to the deprecated `minio` section (MINIO__* variables), so keep them empty
@@ -28,7 +24,7 @@ s3:
   # if keys are empty, AWS default credentials chain is used (AWS_* environment variables, IAM role, ...)
   access_key:
   secret_key:
-  # optional folder within the bucket to store files in
+  # optional folder within the bucket to store files in, can be overridden for each project
   bucket_subpath:
   # optional base URL of the bucket written to references, e.g. when served through reverse proxy or CDN
   public_url:
@@ -38,18 +34,26 @@ s3:
   create_bucket:
 
 google_drive:
-  service_account_file: 
-  folder:
+  service_account_file:
   share_with:
 
-# Optional: write URLs of uploaded media files into GeoPackage tables.
-# Empty by default - uncomment and adjust the example below to enable it.
-references: []
-#references:
-#  - file: survey.gpkg
-#    table: notes
-#    local_path_column: photo
-#    driver_path_column: ext_url
+# Projects to sync. Mergin Maps credentials, driver and its connection settings are shared by all projects.
+# Settings of a project:
+#   project_name - full name of the Mergin Maps project (workspace/project), required
+#   base_path    - optional, sync only files in this directory of the project
+#   dest         - local driver: destination directory (required)
+#   bucket_subpath - s3 driver: optional folder within the bucket (overrides s3.bucket_subpath)
+#   folder       - google_drive driver: name of the folder (required)
+#   references   - optional, write URLs of uploaded media files into GeoPackage tables
+projects:
+  - project_name: media-sync/project
+    dest: /tmp/mediasync_copy
+    references: []
+    #references:
+    #  - file: survey.gpkg
+    #    table: notes
+    #    local_path_column: photo
+    #    driver_path_column: ext_url
 
 daemon:
   # How often to synchronize (in seconds)

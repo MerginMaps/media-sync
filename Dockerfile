@@ -32,3 +32,5 @@ COPY version.py log_functions.py config.py drivers.py media_sync.py media_sync_d
 
 # create deafult config file (can be overridden with env variables)
 COPY config.yaml.default ./config.yaml
+
+ENTRYPOINT ["python3", "media_sync_daemon.py"]

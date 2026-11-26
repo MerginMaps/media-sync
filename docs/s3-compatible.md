@@ -5,7 +5,7 @@ Instead of AWS S3 you can use any S3-compatible storage with `s3` driver. Curren
 | Server | Tested version | Notes |
 |---|---|---|
 | [RustFS](https://rustfs.com) | 1.0.3 | |
-| [Garage](https://garagehq.deuxfleurs.fr) | v2.5.0 | needs `S3__REGION`, bucket is created with `garage` CLI, files are readable via website endpoint |
+| [Garage](https://garagehq.deuxfleurs.fr) | v2.5.0 | needs `s3.region`, bucket is created with `garage` CLI, files are readable via website endpoint |
 | [SeaweedFS](https://github.com/seaweedfs/seaweedfs) | 4.51 | credentials are defined in `s3.json` file |
 | [Silo](https://hub.docker.com/r/pgsty/silo) (community maintained MinIO fork) | RELEASE.2026-10-18T00-00-00Z | uses MinIO names of its settings, e.g. `MINIO_ROOT_USER` |
 
@@ -13,12 +13,13 @@ The examples below run the server in docker on `localhost` with data stored in a
 
 Media-sync is then configured with the endpoint of the server, e.g.:
 
-```shell
-  -e DRIVER=s3 \
-  -e S3__ENDPOINT=http://localhost:9000 \
-  -e S3__ACCESS_KEY=my-access-key \
-  -e S3__SECRET_KEY=my-secret-key \
-  -e S3__BUCKET=media \
+```yaml
+driver: s3
+s3:
+  endpoint: http://localhost:9000
+  access_key: my-access-key
+  secret_key: my-secret-key
+  bucket: media
 ```
 
 See [Using Media Sync](using.md#using-s3-backend) for all S3 settings.
@@ -42,12 +43,13 @@ docker run -d --name rustfs \
 
 Media-sync settings:
 
-```shell
-  -e DRIVER=s3 \
-  -e S3__ENDPOINT=http://localhost:9000 \
-  -e S3__ACCESS_KEY=my-access-key \
-  -e S3__SECRET_KEY=my-secret-key \
-  -e S3__BUCKET=media \
+```yaml
+driver: s3
+s3:
+  endpoint: http://localhost:9000
+  access_key: my-access-key
+  secret_key: my-secret-key
+  bucket: media
 ```
 
 To make files readable, log in to the web console at `http://localhost:9001` with the access and secret key,
@@ -87,12 +89,13 @@ docker run -d --name seaweedfs \
 
 Media-sync settings:
 
-```shell
-  -e DRIVER=s3 \
-  -e S3__ENDPOINT=http://localhost:8333 \
-  -e S3__ACCESS_KEY=my-access-key \
-  -e S3__SECRET_KEY=my-secret-key \
-  -e S3__BUCKET=media \
+```yaml
+driver: s3
+s3:
+  endpoint: http://localhost:8333
+  access_key: my-access-key
+  secret_key: my-secret-key
+  bucket: media
 ```
 
 ## Garage
@@ -143,15 +146,16 @@ garage bucket website --allow media
 Media-sync settings - region has to match `s3_region` from `garage.toml` and the bucket is not created by media-sync.
 Files are served by the website endpoint at `http://<bucket>.web.garage.localhost:3902` (`*.localhost` resolves to your computer, on a server use your own domain in `root_domain` of `[s3_web]`):
 
-```shell
-  -e DRIVER=s3 \
-  -e S3__ENDPOINT=http://localhost:3900 \
-  -e S3__REGION=garage \
-  -e S3__ACCESS_KEY=<key ID> \
-  -e S3__SECRET_KEY=<secret key> \
-  -e S3__BUCKET=media \
-  -e S3__CREATE_BUCKET=false \
-  -e S3__PUBLIC_URL=http://media.web.garage.localhost:3902 \
+```yaml
+driver: s3
+s3:
+  endpoint: http://localhost:3900
+  region: garage
+  access_key: <key ID>
+  secret_key: <secret key>
+  bucket: media
+  create_bucket: false
+  public_url: http://media.web.garage.localhost:3902
 ```
 
 ## Silo
@@ -167,12 +171,13 @@ docker run -d --name silo \
 
 Media-sync settings:
 
-```shell
-  -e DRIVER=s3 \
-  -e S3__ENDPOINT=http://localhost:9000 \
-  -e S3__ACCESS_KEY=my-access-key \
-  -e S3__SECRET_KEY=my-secret-key \
-  -e S3__BUCKET=media \
+```yaml
+driver: s3
+s3:
+  endpoint: http://localhost:9000
+  access_key: my-access-key
+  secret_key: my-secret-key
+  bucket: media
 ```
 
 To make files readable, use MinIO client `mc` included in Silo image:

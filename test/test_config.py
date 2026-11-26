@@ -20,6 +20,10 @@ from .conftest import (
 )
 
 
+def _project(**kwargs):
+    return {"project_name": "test/mediasync", "dest": "/tmp/dest", **kwargs}
+
+
 def _reset_config():
     """helper to reset config settings to ensure valid config"""
     config.update(
@@ -28,7 +32,6 @@ def _reset_config():
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": "test/mediasync",
             "WORKING_DIR": "/tmp/working_dir",
             "OPERATION_MODE": "copy",
             **{f"S3__{key.upper()}": "" for key in S3_SETTINGS},
@@ -38,7 +41,8 @@ def _reset_config():
             "S3__ACCESS_KEY": S3_ACCESS_KEY,
             "S3__SECRET_KEY": S3_SECRET_KEY,
             "S3__BUCKET": "test",
-            "BASE_PATH": "",
+            "MERGIN__PROJECT_NAME": "",
+            "PROJECTS": [_project()],
         }
     )
 
@@ -49,19 +53,23 @@ def test_config():
     validate_config(config)
 
     _reset_config()
-    config.update({"REFERENCES": None})
+    config.update({"PROJECTS": [_project(references=None)]})
     validate_config(config)
 
     _reset_config()
     config.update(
         {
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "table",
-                    "local_path_column": "local_path_column",
-                    "driver_path_column": "driver_path_column",
-                }
+            "PROJECTS": [
+                _project(
+                    references=[
+                        {
+                            "file": "survey.gpkg",
+                            "table": "table",
+                            "local_path_column": "local_path_column",
+                            "driver_path_column": "driver_path_column",
+                        }
+                    ]
+                )
             ]
         }
     )
@@ -77,10 +85,8 @@ def test_config():
         validate_config(config)
 
     _reset_config()
-    with pytest.raises(
-        ConfigError, match="Config error: Incorrect Local driver settings"
-    ):
-        config.update({"DRIVER": "local", "LOCAL__DEST": None})
+    with pytest.raises(ConfigError, match="missing 'dest' for local driver"):
+        config.update({"DRIVER": "local", "PROJECTS": [_project(dest=None)]})
         validate_config(config)
 
     _reset_config()
@@ -111,10 +117,8 @@ def test_config():
         validate_config(config)
 
     _reset_config()
-    with pytest.raises(
-        ConfigError, match="Config error: Incorrect media reference settings"
-    ):
-        config.update({"REFERENCES": [{"file": "survey.gpkg"}]})
+    with pytest.raises(ConfigError, match="incorrect media reference settings"):
+        config.update({"PROJECTS": [_project(references=[{"file": "survey.gpkg"}])]})
         validate_config(config)
 
     _reset_config()
@@ -123,8 +127,33 @@ def test_config():
         validate_config(config)
 
     _reset_config()
-    with pytest.raises(ConfigError, match="Config error: Incorrect reference settings"):
-        config.update({"REFERENCES": "text"})
+    with pytest.raises(ConfigError, match="incorrect reference settings"):
+        config.update({"PROJECTS": [_project(references="text")]})
+        validate_config(config)
+
+    _reset_config()
+    with pytest.raises(ConfigError, match="No projects defined"):
+        config.update({"PROJECTS": []})
+        validate_config(config)
+
+    _reset_config()
+    with pytest.raises(ConfigError, match="missing 'project_name'"):
+        config.update({"PROJECTS": [_project(project_name=None)]})
+        validate_config(config)
+
+    _reset_config()
+    with pytest.raises(ConfigError, match="must be in the form"):
+        config.update({"PROJECTS": [_project(project_name="noworkspace")]})
+        validate_config(config)
+
+    _reset_config()
+    with pytest.raises(ConfigError, match="defined more than once"):
+        config.update({"PROJECTS": [_project(), _project()]})
+        validate_config(config)
+
+    _reset_config()
+    with pytest.raises(ConfigError, match="no longer supported"):
+        config.update({"MERGIN__PROJECT_NAME": "test/mediasync"})
         validate_config(config)
 
 

@@ -7,6 +7,7 @@ License: MIT
 """
 
 import pytest
+from dynaconf import DataDict
 import os
 import shutil
 import sqlite3
@@ -50,6 +51,20 @@ from .conftest import (
 from .utils import google_drive_delete_folder, google_drive_list_files_in_folder
 
 
+def _project():
+    """Settings of the (first) project in config"""
+    if config.get("projects"):
+        return config.projects[0]
+    return DataDict({"project_name": "workspace/project"})
+
+
+def _update_project(**kwargs):
+    """Update settings of the (first) project in config"""
+    project = dict(config.projects[0]) if config.get("projects") else {}
+    project.update(kwargs)
+    config.update({"PROJECTS": [project]})
+
+
 def test_sync(mc):
     """Test media sync starting from fresh project and download and then following scenarios
 
@@ -62,13 +77,17 @@ def test_sync(mc):
     project_name = "mediasync_test"
     full_project_name = WORKSPACE + "/" + project_name
     work_project_dir = os.path.join(
-        TMP_DIR, project_name + "_work", project_name
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
     )  # project checkout in working dir for mediasync
     driver_dir = os.path.join(
         TMP_DIR, project_name + "_driver"
     )  # destination dir for 'local' driver
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir), driver_dir])
+    cleanup(
+        mc,
+        full_project_name,
+        [os.path.join(TMP_DIR, project_name + "_work"), driver_dir],
+    )
     prepare_mergin_project(mc, full_project_name)
 
     # patch config to fit testing purposes
@@ -78,20 +97,22 @@ def test_sync(mc):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "DRIVER": "local",
-            "LOCAL__DEST": driver_dir,
             "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
-                }
-            ],
         }
+    )
+    _update_project(
+        project_name=full_project_name,
+        dest=driver_dir,
+        references=[
+            {
+                "file": None,
+                "table": None,
+                "local_path_column": None,
+                "driver_path_column": None,
+            }
+        ],
     )
 
     main()
@@ -120,17 +141,15 @@ def test_sync(mc):
     shutil.rmtree(driver_dir)
 
     # enable references updates
-    config.update(
-        {
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "notes",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                }
-            ]
-        }
+    _update_project(
+        references=[
+            {
+                "file": "survey.gpkg",
+                "table": "notes",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            }
+        ]
     )
 
     main()
@@ -142,10 +161,10 @@ def test_sync(mc):
     project_info = mc.project_info(full_project_name)
     assert project_info["version"] == "v2"
     gpkg_conn = sqlite3.connect(
-        os.path.join(work_project_dir, config.references[0].file)
+        os.path.join(work_project_dir, _project().references[0].file)
     )
     gpkg_cur = gpkg_conn.cursor()
-    sql = f"SELECT count(*) FROM {config.references[0].table} WHERE {config.references[0].driver_path_column}='{copied_file}'"
+    sql = f"SELECT count(*) FROM {_project().references[0].table} WHERE {_project().references[0].driver_path_column}='{copied_file}'"
     gpkg_cur.execute(sql)
     assert gpkg_cur.fetchone()[0] == 1
     shutil.rmtree(work_project_dir)
@@ -167,17 +186,18 @@ def test_sync(mc):
     )
     assert not moved_file
     gpkg_conn = sqlite3.connect(
-        os.path.join(work_project_dir, config.references[0].file)
+        os.path.join(work_project_dir, _project().references[0].file)
     )
     gpkg_cur = gpkg_conn.cursor()
-    sql = f"SELECT count(*) FROM {config.references[0].table} WHERE {config.references[0].local_path_column} is Null AND {config.references[0].driver_path_column}='{copied_file}'"
+    sql = f"SELECT count(*) FROM {_project().references[0].table} WHERE {_project().references[0].local_path_column} is Null AND {_project().references[0].driver_path_column}='{copied_file}'"
     gpkg_cur.execute(sql)
     assert gpkg_cur.fetchone()[0] == 1
     shutil.rmtree(work_project_dir)
     shutil.rmtree(driver_dir)
 
     # change mode to .png and also base project path to 'images' - nothing should be done
-    config.update({"allowed_extensions": ["png"], "base_path": "images"})
+    config.update({"allowed_extensions": ["png"]})
+    _update_project(base_path="images")
     main()
     # check synced images
     copied_file = os.path.join(driver_dir, "images", "img1.png")
@@ -190,10 +210,16 @@ def test_pull_and_sync(mc):
     """Test media sync if mergin project is ahead of locally downloaded one"""
     project_name = "mediasync_test_pull"
     full_project_name = WORKSPACE + "/" + project_name
-    work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
+    work_project_dir = os.path.join(
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
+    )
     driver_dir = os.path.join(TMP_DIR, project_name + "_driver")
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir), driver_dir])
+    cleanup(
+        mc,
+        full_project_name,
+        [os.path.join(TMP_DIR, project_name + "_work"), driver_dir],
+    )
     prepare_mergin_project(mc, full_project_name)
 
     config.update(
@@ -201,22 +227,24 @@ def test_pull_and_sync(mc):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "DRIVER": "local",
-            "LOCAL__DEST": driver_dir,
             "OPERATION_MODE": "copy",
             "ALLOWED_EXTENSIONS": ["png", "jpg"],
-            "BASE_PATH": None,
-            "REFERENCES": [
-                {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
-                }
-            ],
         }
+    )
+    _update_project(
+        project_name=full_project_name,
+        dest=driver_dir,
+        base_path=None,
+        references=[
+            {
+                "file": None,
+                "table": None,
+                "local_path_column": None,
+                "driver_path_column": None,
+            }
+        ],
     )
     # initial run
     main()
@@ -240,9 +268,9 @@ def test_pull_and_sync(mc):
     project_info = mc.project_info(full_project_name)
     assert project_info["version"] == "v2"
 
-    files_to_sync = mc_pull(mc)
-    driver = LocalDriver(config)
-    media_sync_push(mc, driver, files_to_sync)
+    files_to_sync = mc_pull(mc, _project())
+    driver = LocalDriver(config, _project())
+    media_sync_push(mc, driver, _project(), files_to_sync)
     # check synced image
     assert os.path.exists(os.path.join(driver_dir, "img_new.png"))
 
@@ -252,23 +280,28 @@ def test_sparse_checkout(mc):
     and project is downloaded again when the configuration of synced files changes"""
     project_name = "mediasync_test_sparse"
     full_project_name = WORKSPACE + "/" + project_name
-    work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
+    work_project_dir = os.path.join(
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
+    )
     driver_dir = os.path.join(TMP_DIR, project_name + "_driver")
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir), driver_dir])
+    cleanup(
+        mc,
+        full_project_name,
+        [os.path.join(TMP_DIR, project_name + "_work"), driver_dir],
+    )
     prepare_mergin_project(mc, full_project_name)
 
     config.update(
         {
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "DRIVER": "local",
-            "LOCAL__DEST": driver_dir,
             "OPERATION_MODE": "copy",
             "ALLOWED_EXTENSIONS": ["jpg"],
-            "BASE_PATH": None,
-            "REFERENCES": [],
         }
+    )
+    _update_project(
+        project_name=full_project_name, dest=driver_dir, base_path=None, references=[]
     )
     main()
     assert os.path.exists(os.path.join(driver_dir, "images", "img2.jpg"))
@@ -279,7 +312,7 @@ def test_sparse_checkout(mc):
     assert not os.path.exists(os.path.join(work_project_dir, "project.qgz"))
 
     # nothing changed on server
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
 
     # project is updated on server - out of sync scope file only, local version is updated anyway
     project_dir = os.path.join(TMP_DIR, project_name + "_create")
@@ -290,23 +323,21 @@ def test_sparse_checkout(mc):
         os.path.join(project_dir, "img1.png"), os.path.join(project_dir, "img_new.png")
     )
     mc.push_project(project_dir)
-    assert not mc_pull(mc)
+    assert not mc_pull(mc, _project())
     assert MerginProject(work_project_dir).version() == "v2"
     assert not os.path.exists(os.path.join(work_project_dir, "img_new.png"))
 
     # change of synced files leads to new download of the project with new filter
-    config.update(
-        {
-            "ALLOWED_EXTENSIONS": ["png"],
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "notes",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                }
-            ],
-        }
+    config.update({"ALLOWED_EXTENSIONS": ["png"]})
+    _update_project(
+        references=[
+            {
+                "file": "survey.gpkg",
+                "table": "notes",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            }
+        ]
     )
     main()
     assert os.path.exists(os.path.join(driver_dir, "img1.png"))
@@ -324,30 +355,38 @@ def test_legacy_full_checkout(mc):
     is downloaded again with sparse checkout filter only once"""
     project_name = "mediasync_test_legacy"
     full_project_name = WORKSPACE + "/" + project_name
-    work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
+    work_project_dir = os.path.join(
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
+    )
     driver_dir = os.path.join(TMP_DIR, project_name + "_driver")
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir), driver_dir])
+    cleanup(
+        mc,
+        full_project_name,
+        [os.path.join(TMP_DIR, project_name + "_work"), driver_dir],
+    )
     prepare_mergin_project(mc, full_project_name)
 
     config.update(
         {
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "DRIVER": "local",
-            "LOCAL__DEST": driver_dir,
             "OPERATION_MODE": "copy",
             "ALLOWED_EXTENSIONS": ["jpg"],
-            "BASE_PATH": None,
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "notes",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                }
-            ],
         }
+    )
+    _update_project(
+        project_name=full_project_name,
+        dest=driver_dir,
+        base_path=None,
+        references=[
+            {
+                "file": "survey.gpkg",
+                "table": "notes",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            }
+        ],
     )
     # full checkout as done by older versions of media sync
     mc.download_project(full_project_name, work_project_dir)
@@ -355,7 +394,7 @@ def test_legacy_full_checkout(mc):
     assert MerginProject(work_project_dir).file_filter()["include"] is None
 
     # first pull downloads project again with filter
-    files_to_sync = mc_pull(mc)
+    files_to_sync = mc_pull(mc, _project())
     assert [f["path"] for f in files_to_sync] == ["images/img2.jpg"]
     assert MerginProject(work_project_dir).file_filter()["include"] == [
         "*.jpg",
@@ -363,7 +402,7 @@ def test_legacy_full_checkout(mc):
     ]
     assert not os.path.exists(os.path.join(work_project_dir, "project.qgz"))
     assert not os.path.exists(os.path.join(work_project_dir, "img1.png"))
-    media_sync_push(mc, LocalDriver(config), files_to_sync)
+    media_sync_push(mc, LocalDriver(config, _project()), _project(), files_to_sync)
     assert os.path.exists(os.path.join(driver_dir, "images", "img2.jpg"))
     assert mc.project_info(full_project_name)["version"] == "v2"
 
@@ -371,7 +410,7 @@ def test_legacy_full_checkout(mc):
     marker_file = os.path.join(work_project_dir, "marker.txt")
     with open(marker_file, "w") as f:
         f.write("not part of sparse checkout")
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
     assert os.path.exists(marker_file)
 
 
@@ -388,9 +427,11 @@ def test_s3_backend(mc):
     """Test media sync connected to S3-compatible backend (needs local service running)"""
     project_name = "mediasync_test_s3"
     full_project_name = WORKSPACE + "/" + project_name
-    work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
+    work_project_dir = os.path.join(
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
+    )
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir)])
+    cleanup(mc, full_project_name, [os.path.join(TMP_DIR, project_name + "_work")])
     prepare_mergin_project(mc, full_project_name)
 
     # patch config to fit testing purposes
@@ -399,17 +440,8 @@ def test_s3_backend(mc):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
-                }
-            ],
             "DRIVER": "s3",
             "S3__ENDPOINT": S3_ENDPOINT,
             "S3__ACCESS_KEY": S3_ACCESS_KEY,
@@ -418,10 +450,21 @@ def test_s3_backend(mc):
             "S3__SECURE": False,
         }
     )
+    _update_project(
+        project_name=full_project_name,
+        references=[
+            {
+                "file": None,
+                "table": None,
+                "local_path_column": None,
+                "driver_path_column": None,
+            }
+        ],
+    )
 
     main()
     # check synced images and their content types
-    driver = S3Driver(config)
+    driver = S3Driver(config, _project())
     s3_objects = _list_s3_objects(driver, "test")
     assert s3_objects["img1.png"] == "image/png"
     assert s3_objects["images/img2.jpg"] == "image/jpeg"
@@ -430,7 +473,7 @@ def test_s3_backend(mc):
     assert os.path.exists(os.path.join(work_project_dir, "img1.png"))
     assert os.path.exists(os.path.join(work_project_dir, "images", "img2.jpg"))
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir)])
+    cleanup(mc, full_project_name, [os.path.join(TMP_DIR, project_name + "_work")])
     prepare_mergin_project(mc, full_project_name)
 
     # deprecated minio driver and settings still work
@@ -439,18 +482,9 @@ def test_s3_backend(mc):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
-                }
-            ],
-            **{f"S3__{key.upper()}": "" for key in S3_SETTINGS},
+            None: {f"S3__{key.upper()}": "" for key in S3_SETTINGS},
             "DRIVER": "minio",
             "MINIO__ENDPOINT": S3_ENDPOINT,
             "MINIO__ACCESS_KEY": S3_ACCESS_KEY,
@@ -459,10 +493,21 @@ def test_s3_backend(mc):
             "MINIO__BUCKET_SUBPATH": "subPath",
         }
     )
+    _update_project(
+        project_name=full_project_name,
+        references=[
+            {
+                "file": None,
+                "table": None,
+                "local_path_column": None,
+                "driver_path_column": None,
+            }
+        ],
+    )
 
     main()
     # check synced images
-    driver = S3Driver(config)
+    driver = S3Driver(config, _project())
     s3_objects = _list_s3_objects(driver, "test1")
     assert s3_objects["subPath/img1.png"] == "image/png"
     assert s3_objects["subPath/images/img2.jpg"] == "image/jpeg"
@@ -533,7 +578,7 @@ def test_s3_driver_aws(isolated_aws_env, settings, base_url):
     config.update({"S3__BUCKET_SUBPATH": subpath})
     resolve_s3_config(config)
 
-    driver = S3Driver(config)
+    driver = S3Driver(config, _project())
     dest = driver.upload_file(os.path.join(TEST_DATA_DIR, "img1.png"), "img1.png")
     dest_jpg = driver.upload_file(
         os.path.join(TEST_DATA_DIR, "images", "img2.jpg"), "images/img2.jpg"
@@ -565,7 +610,7 @@ def test_s3_driver_aws_missing_bucket(isolated_aws_env):
     )
     resolve_s3_config(config)
     with pytest.raises(DriverError):
-        S3Driver(config)
+        S3Driver(config, _project())
 
 
 def test_sync_failures(mc):
@@ -573,13 +618,17 @@ def test_sync_failures(mc):
     project_name = "mediasync_fail"
     full_project_name = WORKSPACE + "/" + project_name
     work_project_dir = os.path.join(
-        TMP_DIR, project_name + "_work", project_name
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
     )  # project checkout in working dir for mediasync
     driver_dir = os.path.join(
         TMP_DIR, project_name + "_driver"
     )  # destination dir for 'local' driver
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir), driver_dir])
+    cleanup(
+        mc,
+        full_project_name,
+        [os.path.join(TMP_DIR, project_name + "_work"), driver_dir],
+    )
     prepare_mergin_project(mc, full_project_name)
 
     config.update(
@@ -588,25 +637,25 @@ def test_sync_failures(mc):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "DRIVER": "local",
-            "LOCAL__DEST": driver_dir,
             "OPERATION_MODE": "copy",
-            # sparse checkout filter is fixed at download time, so survey.gpkg must be referenced
-            # before mc_download() below, otherwise it is not downloaded for the reference tests
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "notes",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                }
-            ],
         }
     )
-    driver = LocalDriver(config)
-    files_to_sync = mc_download(mc)
+    _update_project(
+        project_name=full_project_name,
+        dest=driver_dir,
+        references=[
+            {
+                "file": "survey.gpkg",
+                "table": "notes",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            }
+        ],
+    )
+    driver = LocalDriver(config, _project())
+    files_to_sync = mc_download(mc, _project())
     # "remove" .mergin hidden dir to mimic broken working directory
     os.rename(
         os.path.join(work_project_dir, ".mergin"),
@@ -614,7 +663,7 @@ def test_sync_failures(mc):
     )
 
     with pytest.raises(MediaSyncError) as exc:
-        media_sync_push(mc, driver, files_to_sync)
+        media_sync_push(mc, driver, _project(), files_to_sync)
     assert (
         "The project working directory does not seem to contain Mergin project"
         in exc.value.args[0]
@@ -627,59 +676,53 @@ def test_sync_failures(mc):
     # "remove" working project
     os.rename(work_project_dir, work_project_dir + "_renamed")
     with pytest.raises(MediaSyncError) as exc:
-        media_sync_push(mc, driver, files_to_sync)
+        media_sync_push(mc, driver, _project(), files_to_sync)
     assert "The project working directory does not exist" in exc.value.args[0]
     os.rename(work_project_dir + "_renamed", work_project_dir)
 
     # incorrect gpkg details for reference table
-    config.update(
-        {
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "notes_error",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                }
-            ],
-        }
+    _update_project(
+        references=[
+            {
+                "file": "survey.gpkg",
+                "table": "notes_error",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            }
+        ]
     )
     with pytest.raises(MediaSyncError) as exc:
-        media_sync_push(mc, driver, files_to_sync)
+        media_sync_push(mc, driver, _project(), files_to_sync)
     assert "SQLITE error" in exc.value.args[0]
 
     # reference file not in project -> fail before media files are removed in move mode
-    config.update(
-        {
-            "OPERATION_MODE": "move",
-            "REFERENCES": [
-                {
-                    "file": "missing.gpkg",
-                    "table": "notes",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                }
-            ],
-        }
+    config.update({"OPERATION_MODE": "move"})
+    _update_project(
+        references=[
+            {
+                "file": "missing.gpkg",
+                "table": "notes",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            }
+        ]
     )
     with pytest.raises(MediaSyncError) as exc:
-        media_sync_push(mc, driver, files_to_sync)
+        media_sync_push(mc, driver, _project(), files_to_sync)
     assert "Reference file not found in project" in exc.value.args[0]
     assert not os.path.exists(os.path.join(work_project_dir, "missing.gpkg"))
     assert os.path.exists(os.path.join(work_project_dir, "img1.png"))
 
-    config.update(
-        {
-            "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "notes",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                }
-            ],
-        }
+    config.update({"OPERATION_MODE": "copy"})
+    _update_project(
+        references=[
+            {
+                "file": "survey.gpkg",
+                "table": "notes",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            }
+        ]
     )
 
     # introduce some unknown local file (files outside of sparse checkout filter are ignored)
@@ -688,14 +731,14 @@ def test_sync_failures(mc):
         os.path.join(work_project_dir, "new.png"),
     )
     with pytest.raises(MediaSyncError) as exc:
-        media_sync_push(mc, driver, files_to_sync)
+        media_sync_push(mc, driver, _project(), files_to_sync)
     assert "There are changes to be added - it should never happen" in exc.value.args[0]
     os.remove(os.path.join(work_project_dir, "new.png"))
 
     # remove local file which should have been synced -> just skipped
     os.remove(os.path.join(work_project_dir, "img1.png"))
     shutil.rmtree(driver_dir)
-    media_sync_push(mc, driver, files_to_sync)
+    media_sync_push(mc, driver, _project(), files_to_sync)
     # check synced images
     assert not os.path.exists(os.path.join(driver_dir, "img1.png"))
     assert os.path.exists(os.path.join(driver_dir, "images", "img2.jpg"))
@@ -705,13 +748,17 @@ def test_multiple_tables(mc):
     project_name = "mediasync_test_multiple"
     full_project_name = WORKSPACE + "/" + project_name
     work_project_dir = os.path.join(
-        TMP_DIR, project_name + "_work", project_name
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
     )  # project checkout in working dir for mediasync
     driver_dir = os.path.join(
         TMP_DIR, project_name + "_driver"
     )  # destination dir for 'local' driver
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir), driver_dir])
+    cleanup(
+        mc,
+        full_project_name,
+        [os.path.join(TMP_DIR, project_name + "_work"), driver_dir],
+    )
     prepare_mergin_project(mc, full_project_name)
 
     # patch config to fit testing purposes
@@ -721,26 +768,28 @@ def test_multiple_tables(mc):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "DRIVER": "local",
-            "LOCAL__DEST": driver_dir,
             "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "notes",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                },
-                {
-                    "file": "survey.gpkg",
-                    "table": "photos",
-                    "local_path_column": "123_photo",
-                    "driver_path_column": "ext_url",
-                },
-            ],
         }
+    )
+    _update_project(
+        project_name=full_project_name,
+        dest=driver_dir,
+        references=[
+            {
+                "file": "survey.gpkg",
+                "table": "notes",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            },
+            {
+                "file": "survey.gpkg",
+                "table": "photos",
+                "local_path_column": "123_photo",
+                "driver_path_column": "ext_url",
+            },
+        ],
     )
 
     main()
@@ -754,18 +803,18 @@ def test_multiple_tables(mc):
     copied_file = os.path.join(driver_dir, "img1.png")
     # check that both tables were updated
     gpkg_conn = sqlite3.connect(
-        os.path.join(work_project_dir, config.references[0].file)
+        os.path.join(work_project_dir, _project().references[0].file)
     )
     gpkg_cur = gpkg_conn.cursor()
-    sql = f"SELECT count(*) FROM {config.references[0].table} WHERE {config.references[0].driver_path_column}='{copied_file}'"
+    sql = f"SELECT count(*) FROM {_project().references[0].table} WHERE {_project().references[0].driver_path_column}='{copied_file}'"
     gpkg_cur.execute(sql)
     assert gpkg_cur.fetchone()[0] == 1
     # check that both tables were updated
     gpkg_conn = sqlite3.connect(
-        os.path.join(work_project_dir, config.references[1].file)
+        os.path.join(work_project_dir, _project().references[1].file)
     )
     gpkg_cur = gpkg_conn.cursor()
-    sql = f"SELECT count(*) FROM {config.references[1].table} WHERE {config.references[1].driver_path_column}='{copied_file}'"
+    sql = f"SELECT count(*) FROM {_project().references[1].table} WHERE {_project().references[1].driver_path_column}='{copied_file}'"
     gpkg_cur.execute(sql)
     assert gpkg_cur.fetchone()[0] == 1
 
@@ -779,11 +828,11 @@ def test_multiple_tables(mc):
         ),
         (
             "mediasync_test_with_references_none",
-            {"REFERENCES": None},
+            {"references": None},
         ),
         (
             "mediasync_test_with_references_empty_list",
-            {"REFERENCES": []},
+            {"references": []},
         ),
     ],
 )
@@ -794,13 +843,17 @@ def test_sync_without_references(mc, project_name: str, config_update: dict):
     """
     full_project_name = WORKSPACE + "/" + project_name
     work_project_dir = os.path.join(
-        TMP_DIR, project_name + "_work", project_name
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
     )  # project checkout in working dir for mediasync
     driver_dir = os.path.join(
         TMP_DIR, project_name + "_driver"
     )  # destination dir for 'local' driver
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir), driver_dir])
+    cleanup(
+        mc,
+        full_project_name,
+        [os.path.join(TMP_DIR, project_name + "_work"), driver_dir],
+    )
     prepare_mergin_project(mc, full_project_name)
 
     config.update(
@@ -809,15 +862,13 @@ def test_sync_without_references(mc, project_name: str, config_update: dict):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "DRIVER": "local",
-            "LOCAL__DEST": driver_dir,
             "OPERATION_MODE": "copy",
-            "BASE_PATH": None,
         }
     )
-    config.update(config_update)
+    _update_project(project_name=full_project_name, dest=driver_dir, base_path=None)
+    _update_project(**config_update)
 
     main()
 
@@ -839,9 +890,11 @@ def test_google_drive_backend(mc):
     """Test media sync connected to google drive backend"""
     project_name = "mediasync_test_googledrive"
     full_project_name = WORKSPACE + "/" + project_name
-    work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
+    work_project_dir = os.path.join(
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
+    )
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir)])
+    cleanup(mc, full_project_name, [os.path.join(TMP_DIR, project_name + "_work")])
     prepare_mergin_project(mc, full_project_name)
 
     # invalid config
@@ -850,21 +903,23 @@ def test_google_drive_backend(mc):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
-                }
-            ],
             "DRIVER": "google_drive",
-            "GOOGLE_DRIVE__FOLDER": GOOGLE_DRIVE_FOLDER,
             "GOOGLE_DRIVE__SHARE_WITH": "",
         }
+    )
+    _update_project(
+        project_name=full_project_name,
+        references=[
+            {
+                "file": None,
+                "table": None,
+                "local_path_column": None,
+                "driver_path_column": None,
+            }
+        ],
+        folder=GOOGLE_DRIVE_FOLDER,
     )
 
     with pytest.raises(ConfigError):
@@ -876,30 +931,34 @@ def test_google_drive_backend(mc):
             "MERGIN__USERNAME": API_USER,
             "MERGIN__PASSWORD": USER_PWD,
             "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
-                }
-            ],
             "DRIVER": "google_drive",
             "GOOGLE_DRIVE__SERVICE_ACCOUNT_FILE": GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE,
-            "GOOGLE_DRIVE__FOLDER": GOOGLE_DRIVE_FOLDER,
             "GOOGLE_DRIVE__SHARE_WITH": "",
         }
     )
+    _update_project(
+        project_name=full_project_name,
+        references=[
+            {
+                "file": None,
+                "table": None,
+                "local_path_column": None,
+                "driver_path_column": None,
+            }
+        ],
+        folder=GOOGLE_DRIVE_FOLDER,
+    )
 
-    google_drive_delete_folder(GoogleDriveDriver(config), GOOGLE_DRIVE_FOLDER)
+    google_drive_delete_folder(
+        GoogleDriveDriver(config, _project()), GOOGLE_DRIVE_FOLDER
+    )
 
     main()
 
     google_drive_files = google_drive_list_files_in_folder(
-        GoogleDriveDriver(config), GOOGLE_DRIVE_FOLDER
+        GoogleDriveDriver(config, _project()), GOOGLE_DRIVE_FOLDER
     )
 
     assert "img1.png" in google_drive_files
@@ -913,28 +972,36 @@ def test_google_drive_backend(mc):
 def _setup_recovery_test(mc, project_name, operation_mode):
     """Prepare project on server and config with references for tests of sync recovery"""
     full_project_name = WORKSPACE + "/" + project_name
-    work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
+    work_project_dir = os.path.join(
+        TMP_DIR, project_name + "_work", WORKSPACE, project_name
+    )
     driver_dir = os.path.join(TMP_DIR, project_name + "_driver")
 
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir), driver_dir])
+    cleanup(
+        mc,
+        full_project_name,
+        [os.path.join(TMP_DIR, project_name + "_work"), driver_dir],
+    )
     prepare_mergin_project(mc, full_project_name)
 
     config.update(
         {
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "WORKING_DIR": os.path.join(TMP_DIR, project_name + "_work"),
             "DRIVER": "local",
-            "LOCAL__DEST": driver_dir,
             "OPERATION_MODE": operation_mode,
-            "REFERENCES": [
-                {
-                    "file": "survey.gpkg",
-                    "table": "notes",
-                    "local_path_column": "photo",
-                    "driver_path_column": "ext_url",
-                }
-            ],
         }
+    )
+    _update_project(
+        project_name=full_project_name,
+        dest=driver_dir,
+        references=[
+            {
+                "file": "survey.gpkg",
+                "table": "notes",
+                "local_path_column": "photo",
+                "driver_path_column": "ext_url",
+            }
+        ],
     )
     return full_project_name, work_project_dir, driver_dir
 
@@ -1015,13 +1082,13 @@ def test_recover_after_failed_push(mc, mocker, operation_mode):
     full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
         mc, project_name, operation_mode
     )
-    driver = LocalDriver(config)
+    driver = LocalDriver(config, _project())
 
-    files_to_sync = mc_download(mc)
+    files_to_sync = mc_download(mc, _project())
     # push of updated references fails (e.g. network error)
     mocker.patch.object(mc, "push_project", side_effect=ClientError("Network error"))
     with pytest.raises(MediaSyncError) as exc:
-        media_sync_push(mc, driver, files_to_sync)
+        media_sync_push(mc, driver, _project(), files_to_sync)
     mocker.stopall()
     assert "Mergin client error on push" in exc.value.args[0]
     assert os.path.exists(os.path.join(driver_dir, "img1.png"))
@@ -1033,10 +1100,10 @@ def test_recover_after_failed_push(mc, mocker, operation_mode):
     assert mc.project_info(full_project_name)["version"] == "v2"
 
     # next sync pushes pending changes rebased on top of server changes and syncs new files
-    files_to_sync = mc_pull(mc)
+    files_to_sync = mc_pull(mc, _project())
     assert mc.project_info(full_project_name)["version"] == "v3"
     assert [f["path"] for f in files_to_sync] == ["img_new.png"]
-    media_sync_push(mc, driver, files_to_sync)
+    media_sync_push(mc, driver, _project(), files_to_sync)
     assert os.path.exists(os.path.join(driver_dir, "img_new.png"))
 
     project_info = mc.project_info(full_project_name)
@@ -1056,7 +1123,7 @@ def test_recover_after_failed_push(mc, mocker, operation_mode):
     )
 
     # sync is not blocked afterwards
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
     assert mc.project_info(full_project_name)["version"] == "v4"
 
 
@@ -1067,12 +1134,12 @@ def test_recover_after_edit_conflict(mc, mocker, caplog, operation_mode):
     full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
         mc, project_name, operation_mode
     )
-    driver = LocalDriver(config)
+    driver = LocalDriver(config, _project())
 
-    files_to_sync = mc_download(mc)
+    files_to_sync = mc_download(mc, _project())
     mocker.patch.object(mc, "push_project", side_effect=ClientError("Network error"))
     with pytest.raises(MediaSyncError):
-        media_sync_push(mc, driver, files_to_sync)
+        media_sync_push(mc, driver, _project(), files_to_sync)
     mocker.stopall()
 
     # meanwhile the same column of the same feature is updated on server by someone else
@@ -1080,7 +1147,7 @@ def test_recover_after_edit_conflict(mc, mocker, caplog, operation_mode):
 
     # pending changes are rebased with edit conflict and pushed
     caplog.clear()
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
     assert mc.project_info(full_project_name)["version"] == "v3"
     edit_conflicts = [
         f for f in os.listdir(work_project_dir) if "(edit conflict, " in f
@@ -1092,7 +1159,7 @@ def test_recover_after_edit_conflict(mc, mocker, caplog, operation_mode):
     assert warned == (operation_mode == "move")
 
     # edit conflict file does not block next sync and the warning is not repeated
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
     assert mc.project_info(full_project_name)["version"] == "v3"
     assert "please check references" not in caplog.text
 
@@ -1104,23 +1171,23 @@ def test_recover_after_conflict(mc, mocker, operation_mode):
     full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
         mc, project_name, operation_mode
     )
-    driver = LocalDriver(config)
+    driver = LocalDriver(config, _project())
 
-    files_to_sync = mc_download(mc)
+    files_to_sync = mc_download(mc, _project())
     mocker.patch.object(mc, "push_project", side_effect=ClientError("Network error"))
     with pytest.raises(MediaSyncError):
-        media_sync_push(mc, driver, files_to_sync)
+        media_sync_push(mc, driver, _project(), files_to_sync)
     mocker.stopall()
 
     # meanwhile schema of .gpkg file is changed on server, so local changes can not be rebased
     _push_server_change(full_project_name, _change_schema)
 
     # project is downloaded again and all media files are synced
-    files_to_sync = mc_pull(mc)
+    files_to_sync = mc_pull(mc, _project())
     assert sorted(f["path"] for f in files_to_sync) == ["images/img2.jpg", "img1.png"]
     assert not [f for f in os.listdir(work_project_dir) if "conflict" in f]
     assert mc.project_info(full_project_name)["version"] == "v2"
-    media_sync_push(mc, driver, files_to_sync)
+    media_sync_push(mc, driver, _project(), files_to_sync)
 
     project_info = mc.project_info(full_project_name)
     assert project_info["version"] == "v3"
@@ -1132,7 +1199,7 @@ def test_recover_after_conflict(mc, mocker, operation_mode):
         )
         == 2
     )
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
 
 
 def test_conflict_on_push_retry(mc, mocker):
@@ -1141,10 +1208,10 @@ def test_conflict_on_push_retry(mc, mocker):
     full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
         mc, project_name, "copy"
     )
-    driver = LocalDriver(config)
+    driver = LocalDriver(config, _project())
     mocker.patch("media_sync.SYNC_ATTEMPT_WAIT", 0)
 
-    files_to_sync = mc_download(mc)
+    files_to_sync = mc_download(mc, _project())
     # schema of .gpkg file is changed on server between pull and push of media sync
     push_project = mc.push_project
 
@@ -1154,7 +1221,7 @@ def test_conflict_on_push_retry(mc, mocker):
         return push_project(directory)
 
     mocker.patch.object(mc, "push_project", side_effect=push_after_server_change)
-    media_sync_push(mc, driver, files_to_sync)
+    media_sync_push(mc, driver, _project(), files_to_sync)
 
     assert not [f for f in os.listdir(work_project_dir) if "conflict" in f]
     assert mc.project_info(full_project_name)["version"] == "v3"
@@ -1172,7 +1239,7 @@ def test_recover_after_unfinished_pull(mc):
     full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
         mc, project_name, "copy"
     )
-    mc_download(mc)
+    mc_download(mc, _project())
     # pull failed in the final stage, server version of locked file is kept in metadata dir
     unfinished_pull_dir = os.path.join(work_project_dir, ".mergin", "unfinished_pull")
     os.makedirs(unfinished_pull_dir)
@@ -1186,16 +1253,16 @@ def test_recover_after_unfinished_pull(mc):
     new_file = os.path.join(work_project_dir, "new.png")
     shutil.copyfile(os.path.join(work_project_dir, "img1.png"), new_file)
     with pytest.raises(MediaSyncError) as exc:
-        mc_pull(mc)
+        mc_pull(mc, _project())
     assert "There are pending changes in the local directory" in exc.value.args[0]
     assert os.path.exists(new_file)
     os.remove(new_file)
 
     # project is downloaded again and all media files are synced
-    files_to_sync = mc_pull(mc)
+    files_to_sync = mc_pull(mc, _project())
     assert sorted(f["path"] for f in files_to_sync) == ["images/img2.jpg", "img1.png"]
     assert not mc.has_unfinished_pull(work_project_dir)
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
 
 
 def test_sync_conflicted_copy_from_server(mc):
@@ -1204,19 +1271,19 @@ def test_sync_conflicted_copy_from_server(mc):
     full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
         mc, project_name, "copy"
     )
-    driver = LocalDriver(config)
+    driver = LocalDriver(config, _project())
 
-    media_sync_push(mc, driver, mc_download(mc))
+    media_sync_push(mc, driver, _project(), mc_download(mc, _project()))
     assert mc.project_info(full_project_name)["version"] == "v2"
 
     _push_server_change(full_project_name, _add_conflicted_copy)
-    files_to_sync = mc_pull(mc)
+    files_to_sync = mc_pull(mc, _project())
     assert [f["path"] for f in files_to_sync] == [SERVER_CONFLICTED_COPY]
-    media_sync_push(mc, driver, files_to_sync)
+    media_sync_push(mc, driver, _project(), files_to_sync)
     assert os.path.exists(os.path.join(driver_dir, SERVER_CONFLICTED_COPY))
 
     # tracked conflicted copy does not block next sync
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
     assert mc.project_info(full_project_name)["version"] == "v3"
 
 
@@ -1226,10 +1293,10 @@ def test_push_retried_after_server_change(mc, mocker):
     full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
         mc, project_name, "copy"
     )
-    driver = LocalDriver(config)
+    driver = LocalDriver(config, _project())
     mocker.patch("media_sync.SYNC_ATTEMPT_WAIT", 0)
 
-    files_to_sync = mc_download(mc)
+    files_to_sync = mc_download(mc, _project())
     # project is updated on server by someone else between pull and push of media sync
     push_project = mc.push_project
 
@@ -1239,7 +1306,7 @@ def test_push_retried_after_server_change(mc, mocker):
         return push_project(directory)
 
     mocker.patch.object(mc, "push_project", side_effect=push_after_server_change)
-    media_sync_push(mc, driver, files_to_sync)
+    media_sync_push(mc, driver, _project(), files_to_sync)
 
     # first push is rejected, after pull the new file is synced too
     assert os.path.exists(os.path.join(driver_dir, "img_new.png"))
@@ -1258,13 +1325,13 @@ def test_sync_not_recovered(mc):
     full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
         mc, project_name, "copy"
     )
-    mc_download(mc)
+    mc_download(mc, _project())
 
     # unknown local file
     new_file = os.path.join(work_project_dir, "new.png")
     shutil.copyfile(os.path.join(work_project_dir, "img1.png"), new_file)
     with pytest.raises(MediaSyncError) as exc:
-        mc_pull(mc)
+        mc_pull(mc, _project())
     assert "There are pending changes in the local directory" in exc.value.args[0]
     os.remove(new_file)
 
@@ -1274,12 +1341,12 @@ def test_sync_not_recovered(mc):
         os.path.join(TMP_DIR, project_name + "_img1.png"),
     )
     with pytest.raises(MediaSyncError) as exc:
-        mc_pull(mc)
+        mc_pull(mc, _project())
     assert "There are pending changes in the local directory" in exc.value.args[0]
     os.rename(
         os.path.join(TMP_DIR, project_name + "_img1.png"),
         os.path.join(work_project_dir, "img1.png"),
     )
 
-    assert mc_pull(mc) == []
+    assert mc_pull(mc, _project()) == []
     assert mc.project_info(full_project_name)["version"] == "v1"
