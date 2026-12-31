@@ -116,10 +116,13 @@ class FakeGraph:
         assert match, path
         library, item, action = match.groups()
         files, folders = self.libraries[library], self.folders[library]
+        # names are kept as they were given first, but upper and lower case is the same
+        item = self._existing(library, item)
         if method == "POST" and action == "children":
             data = json.loads(body)
             assert data["folder"] == {}
             folder = f"{item}/{data['name']}" if item else data["name"]
+            folder = self._existing(library, folder)
             if item and item not in folders:
                 return 404, _error("itemNotFound", "The resource could not be found.")
             if folder in folders:
@@ -140,6 +143,18 @@ class FakeGraph:
                 del files[name]
             return 204, None
         return 404, _error("itemNotFound", "The resource could not be found.")
+
+    def _existing(self, library, item):
+        """The path as it is stored, folders which exist are found even if the last part is new"""
+        known = {
+            path.casefold(): path
+            for path in [*self.folders[library], *self.libraries[library]]
+        }
+        path = ""
+        for name in (item or "").split("/"):
+            path = f"{path}/{name}" if path else name
+            path = known.get(path.casefold(), path)
+        return path or None
 
     def _sign_in(self, path, headers, body):
         assert headers["Content-Type"] == "application/x-www-form-urlencoded"

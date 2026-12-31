@@ -129,6 +129,7 @@ docker run -it \
 **Who can open the files:** people who have access to the site. Links written to your project (`REFERENCES`) lead to the files on the site and ask others to sign in. Media-sync does not create any public links.
 
 SharePoint does not accept some file names, e.g. with `"`, `*`, `:`, `<`, `>`, `?`, `|` or with a space at the start or the end. Such files, and files over 250 MB, are skipped with an error in the log.
+It does not distinguish upper and lower case either: if there are both `Tree.jpg` and `tree.jpg`, the second one is skipped and stays in your project.
 
 ## Running without Docker
 

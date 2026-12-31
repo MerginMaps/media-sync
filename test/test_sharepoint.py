@@ -88,6 +88,29 @@ def test_special_characters(driver, fake_graph, name):
     assert "#" not in url and " " not in url
 
 
+def test_upper_and_lower_case(driver, fake_graph):
+    """SharePoint does not distinguish them: one file must not replace another, in the move mode it is the only copy"""
+    img2 = os.path.join(TEST_DATA_DIR, "images", "img2.jpg")
+    driver.upload_file(IMG, "photos/Tree.png")
+    for path in ("photos/tree.png", "photos/Tree.PNG", "Photos/Tree.png"):
+        with pytest.raises(DriverError, match="would replace photos/Tree.png"):
+            driver.upload_file(img2, path)
+
+    # also when the first one was uploaded some time ago
+    driver = create_driver(config)
+    with pytest.raises(DriverError, match="would replace photos/Tree.png"):
+        driver.upload_file(img2, "photos/tree.png")
+    assert fake_graph.libraries["Documents"] == {"photos/Tree.png": _content()}
+
+    # the same file can be replaced, others in a folder with a different case are fine
+    driver.upload_file(img2, "photos/Tree.png")
+    driver.upload_file(IMG, "Photos/bush.png")
+    assert fake_graph.libraries["Documents"] == {
+        "photos/Tree.png": _content(img2),
+        "photos/bush.png": _content(),
+    }
+
+
 def test_large_file(driver, fake_graph, mocker):
     mocker.patch.object(SharePointDriver, "MAX_SIZE", os.path.getsize(IMG))
     driver.upload_file(IMG, "img1.png")

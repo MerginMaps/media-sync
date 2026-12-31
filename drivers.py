@@ -398,6 +398,8 @@ class SharePointDriver(Driver):
         self.folder = setting("folder").strip("/")
         # folders which exist for sure
         self._folders = set()
+        # files uploaded so far, SharePoint does not distinguish upper and lower case
+        self._uploaded = {}
 
         try:
             drive_id = self._find_library(setting("site_url"), setting("library"))
@@ -410,6 +412,7 @@ class SharePointDriver(Driver):
         try:
             if os.path.getsize(src) > self.MAX_SIZE:
                 raise DriverError(f"SharePoint driver error: {src} is over 250 MB")
+            self._check_name(path)
             self._ensure_folder(os.path.dirname(path))
             with open(src, "rb") as data:
                 item = self._request(
@@ -418,6 +421,7 @@ class SharePointDriver(Driver):
                     data=data.read(),
                     headers={"Content-Type": guess_content_type(src)},
                 )
+            self._uploaded[path.casefold()] = path
             return item["webUrl"]
         except (RequestException, OSError, KeyError, ValueError) as e:
             raise DriverError("SharePoint driver error: " + str(e))
@@ -450,6 +454,22 @@ class SharePointDriver(Driver):
         raise DriverError(
             f"SharePoint driver init error: no document library '{library}', the site has: {', '.join(names)}"
         )
+
+    def _check_name(self, path: str) -> None:
+        """Refuse to replace another file whose name differs only in upper and lower case, it may be the only copy"""
+        other = self._uploaded.get(path.casefold())
+        if other is None:
+            # it may have been uploaded before media sync was started
+            url = self._item_url(path).removesuffix(":")
+            item = self._request("GET", url, accept=(404,))
+            folder, name = os.path.split(path)
+            if item.get("name", "").casefold() == name.casefold():
+                other = os.path.join(folder, item["name"])
+        if other not in (None, path):
+            raise DriverError(
+                f"SharePoint driver error: {path} would replace {other}, "
+                "SharePoint does not distinguish upper and lower case"
+            )
 
     def _item_url(self, path: str) -> str:
         return f"{self._root_url}:/{quote(path)}:" if path else self._root_url
