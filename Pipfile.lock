@@ -1,7 +1,7 @@
 {
     "_meta": {
         "hash": {
-            "sha256": "8277486e800fe6ad5aa3f6f61583aa1254820ad3d850e0414915f5f3551f070d"
+            "sha256": "79df0c46f8f463e33c8cc6038679bf9d0ebd74154993444269a01bbdad86a24b"
         },
         "pipfile-spec": 6,
         "requires": {
@@ -16,6 +16,23 @@
         ]
     },
     "default": {
+        "azure-core": {
+            "hashes": [
+                "sha256:522b4011e8180b1a3dcd2024396a4e7fe9ac37fb8597db47163d230b5efe892d",
+                "sha256:f46ff5dfcd230f25cf1c19e8a34b8dc08a337b2503e268bb600a16c00db8ad5a"
+            ],
+            "markers": "python_version >= '3.10'",
+            "version": "==1.41.0"
+        },
+        "azure-storage-blob": {
+            "hashes": [
+                "sha256:0d6e5b860a1357efc602db04cfa7c9950ac86126edcf7db89320cde281555fe5",
+                "sha256:9e012d5f4ab658b7cb8a4581329d7a7aa2bf5f39b4d63baeefaae7f9e90fe6f0"
+            ],
+            "index": "pypi",
+            "markers": "python_version >= '3.10'",
+            "version": "==12.31.1"
+        },
         "boto3": {
             "hashes": [
                 "sha256:055fabb990c5d2f31fce4ca569255bd640cdd11a3ca68c9ecad35f4f8a5b83b5",
@@ -473,6 +490,14 @@
             ],
             "markers": "python_version >= '3.9'",
             "version": "==3.20"
+        },
+        "isodate": {
+            "hashes": [
+                "sha256:28009937d8031054830160fce6d409ed342816b543597cece116d966c6d99e15",
+                "sha256:4cd1aa0f43ca76f4a6c6c0292a85f40b35ec2e43e315b59f06e6d32171a953e6"
+            ],
+            "markers": "python_version >= '3.7'",
+            "version": "==0.7.2"
         },
         "jmespath": {
             "hashes": [

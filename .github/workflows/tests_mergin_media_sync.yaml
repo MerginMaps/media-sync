@@ -55,6 +55,11 @@ jobs:
       - name: Run S3-compatible server (Silo, MinIO fork) in Docker
         run: test/s3_servers/start.sh silo >> "$GITHUB_ENV"
 
+      - name: Run Azurite (Azure Blob Storage emulator) in Docker
+        run: |
+          docker run -d -p 127.0.0.1:10000:10000 mcr.microsoft.com/azure-storage/azurite:3.38.0 azurite-blob --blobHost 0.0.0.0
+          echo "TEST_AZURE_STORAGE_ENDPOINT=http://127.0.0.1:10000/devstoreaccount1" >> "$GITHUB_ENV"
+
       - name: Test Mergin Client
         shell: pipenv run python {0}
         run: |

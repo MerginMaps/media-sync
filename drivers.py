@@ -13,7 +13,7 @@ import typing
 import re
 import enum
 import mimetypes
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import quote, urlparse, urlunparse
 
 # IMPORTANT: mergin must be imported before boto3/botocore - keep this import first.
 # On import, mergin.client calls truststore.inject_into_ssl(), which replaces ssl.SSLContext.
@@ -21,6 +21,9 @@ from urllib.parse import urlparse, urlunparse
 # the original class and boto3 client creation fails with RecursionError.
 # Doing it here (the only module importing boto3) makes every entry point safe regardless of its import order.
 import mergin  # noqa: F401
+
+from azure.core.exceptions import AzureError
+from azure.storage.blob import BlobServiceClient, ContentSettings
 
 import boto3
 from boto3.exceptions import S3UploadFailedError
@@ -46,6 +49,7 @@ class DriverType(enum.Enum):
     # deprecated alias of S3
     MINIO = "minio"
     GOOGLE_DRIVE = "google_drive"
+    AZURE = "azure"
 
     def __eq__(self, value):
         if isinstance(value, str):
@@ -361,6 +365,64 @@ class GoogleDriveDriver(Driver):
         return emails_to_share_with
 
 
+class AzureBlobDriver(Driver):
+    """Driver to handle connection to Azure Blob Storage"""
+
+    def __init__(self, config):
+        super(AzureBlobDriver, self).__init__(config)
+        azure = config.azure_blob
+
+        self.blob_path_prefix = (azure.get("blob_path_prefix") or "").strip("/")
+        self.public_url = (azure.get("public_url") or "").rstrip("/")
+        endpoint = (
+            azure.get("endpoint")
+            or f"https://{azure.account_name}.blob.core.windows.net"
+        )
+
+        try:
+            service_client = BlobServiceClient(
+                endpoint,
+                credential={
+                    "account_name": azure.account_name,
+                    "account_key": azure.account_key,
+                },
+            )
+            self.client = service_client.get_container_client(azure.container)
+            self._ensure_container(azure.get("create_container", True))
+        except (AzureError, ValueError) as e:
+            raise DriverError("Azure Blob Storage driver init error: " + str(e))
+
+    def _ensure_container(self, create_container):
+        """Check that container exists, optionally create it"""
+        if self.client.exists():
+            return
+        if not create_container:
+            raise DriverError(
+                "Azure Blob Storage driver init error: "
+                f"container {self.client.container_name} does not exist"
+            )
+        self.client.create_container()
+
+    def upload_file(self, src: str, obj_path: str) -> str:
+        if self.blob_path_prefix:
+            obj_path = f"{self.blob_path_prefix}/{obj_path}"
+        try:
+            with open(src, "rb") as data:
+                blob = self.client.upload_blob(
+                    name=obj_path,
+                    data=data,
+                    overwrite=True,
+                    content_settings=ContentSettings(
+                        content_type=guess_content_type(src)
+                    ),
+                )
+        except AzureError as e:
+            raise DriverError("Azure Blob Storage driver error: " + str(e))
+        if self.public_url:
+            return f"{self.public_url}/{quote(obj_path)}"
+        return blob.url
+
+
 def create_driver(config):
     """Create driver object based on type defined in config"""
     driver = None
@@ -370,4 +432,6 @@ def create_driver(config):
         driver = S3Driver(config)
     elif config.driver == DriverType.GOOGLE_DRIVE:
         driver = GoogleDriveDriver(config)
+    elif config.driver == DriverType.AZURE:
+        driver = AzureBlobDriver(config)
     return driver

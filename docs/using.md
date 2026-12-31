@@ -97,6 +97,33 @@ Currently we test integration with open source solutions like RustFS, Garage, Se
 ### Migration from MinIO driver
 In previous releases (0.5.0 and older) we used MinIO as the default storage object backend but we migrated to AWS S3 since. The old setup is still supported but if you want to migrate to the new configuration you need to set `DRIVER=s3` and rename `MINIO__*` variables to `S3__*` (e.g. `MINIO__ACCESS_KEY` to `S3__ACCESS_KEY`). `S3__SECURE` defaults to `true`, so for a server on plain http use `http://` in `S3__ENDPOINT` (or set `S3__SECURE=false`).
 
+## Using Azure Blob Storage backend
+You need an Azure storage account. Its name and access keys are in the Azure portal under _Security + networking → Access keys_ of the storage account. To upload files to it, switch to `azure` driver:
+```shell
+docker run -it \
+  --name mergin-media-sync \
+  -e MERGIN__USERNAME=john \
+  -e MERGIN__PASSWORD=myStrongPassword \
+  -e MERGIN__PROJECT_NAME=john/my_project \
+  -e DRIVER=azure \
+  -e AZURE_BLOB__ACCOUNT_NAME=mystorageaccount \
+  -e AZURE_BLOB__ACCOUNT_KEY=account-key \
+  -e AZURE_BLOB__CONTAINER=my-container \
+  lutraconsulting/mergin-media-sync python3 media_sync_daemon.py
+```
+
+| Setting | Description |
+|---|---|
+| `AZURE_BLOB__ACCOUNT_NAME` | Name of the storage account (required). |
+| `AZURE_BLOB__ACCOUNT_KEY` | One of the two access keys of the storage account (required). The key gives access to everything in the account, so we recommend an account used only for media-sync. |
+| `AZURE_BLOB__CONTAINER` | Name of the container (required): 3 to 63 lower case letters, numbers and hyphens. |
+| `AZURE_BLOB__BLOB_PATH_PREFIX` | Optional folder within the container to store files in, files are stored in the root of the container by default. |
+| `AZURE_BLOB__CREATE_CONTAINER` | Create the container if it does not exist (default `true`). |
+| `AZURE_BLOB__PUBLIC_URL` | Optional base URL used in references instead of the container URL, e.g. when files are served through CDN or your own domain. |
+| `AZURE_BLOB__ENDPOINT` | Leave empty for Azure. URL of the blob service for Azurite (the emulator), private or national clouds, e.g. `http://127.0.0.1:10000/devstoreaccount1`. |
+
+**Who can open the files:** a container created by media-sync is private, so the URLs written to your project (`https://<account>.blob.core.windows.net/<container>/<file>`) do not open without signing in. To let anyone with a URL open the file, enable _Allow Blob anonymous access_ in the configuration of the storage account and set the access level of the container to _Blob_, or serve the files in another way and set `AZURE_BLOB__PUBLIC_URL`.
+
 ## Using Google Drive backend
 For setup instructions and more details, please refer to our [Google Drive guide](google-drive-setup.md).
 

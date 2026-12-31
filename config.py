@@ -92,6 +92,7 @@ def validate_config(config):
         or config.driver == DriverType.S3
         or config.driver == DriverType.MINIO
         or config.driver == DriverType.GOOGLE_DRIVE
+        or config.driver == DriverType.AZURE
     ):
         raise ConfigError("Config error: Unsupported driver")
 
@@ -150,6 +151,21 @@ def validate_config(config):
         and hasattr(config.google_drive, "share_with")
     ):
         raise ConfigError("Config error: Incorrect GoogleDrive driver settings")
+
+    if config.driver == DriverType.AZURE:
+        if not all(
+            config.get(f"azure_blob.{key}")
+            for key in ["account_name", "account_key", "container"]
+        ):
+            raise ConfigError(
+                "Config error: Incorrect Azure Blob Storage driver settings"
+            )
+        if config.get("azure_blob.create_container") in (None, ""):
+            config.set("azure_blob.create_container", True)
+        config.set(
+            "azure_blob.create_container",
+            config.as_bool("azure_blob.create_container"),
+        )
 
 
 def update_config_path(

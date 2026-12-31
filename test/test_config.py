@@ -200,6 +200,33 @@ def test_config_s3_minio_compatibility():
         validate_config(config)
 
 
+def test_config_azure():
+    """Azure Blob Storage driver settings and defaults"""
+    azure_config = {
+        "DRIVER": "azure",
+        "AZURE_BLOB__ACCOUNT_NAME": "account",
+        "AZURE_BLOB__ACCOUNT_KEY": "key",
+        "AZURE_BLOB__CONTAINER": "media",
+        "AZURE_BLOB__CREATE_CONTAINER": "",
+    }
+    _reset_config()
+    config.update(azure_config)
+    validate_config(config)
+    assert config.azure_blob.create_container is True
+
+    config.update({"AZURE_BLOB__CREATE_CONTAINER": "false"})
+    validate_config(config)
+    assert config.azure_blob.create_container is False
+
+    for key in ["ACCOUNT_NAME", "ACCOUNT_KEY", "CONTAINER"]:
+        config.update({**azure_config, f"AZURE_BLOB__{key}": ""})
+        with pytest.raises(
+            ConfigError,
+            match="Config error: Incorrect Azure Blob Storage driver settings",
+        ):
+            validate_config(config)
+
+
 def test_config_daemon_max_failed_retries():
     """`max_failed_retries` in `daemon` section must be a non-negative integer"""
     _reset_config()

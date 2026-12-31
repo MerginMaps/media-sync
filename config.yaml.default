@@ -42,6 +42,22 @@ google_drive:
   folder:
   share_with:
 
+# Azure Blob Storage (driver: azure)
+azure_blob:
+  # name of the storage account and one of its two access keys (required)
+  account_name:
+  account_key:
+  # name of the container (required)
+  container:
+  # optional folder within the container to store files in
+  blob_path_prefix:
+  # create the container if it does not exist (default: true)
+  create_container:
+  # optional base URL of the container written to references, e.g. when served through CDN
+  public_url:
+  # leave empty for Azure; URL of the blob service for its emulator, private or national clouds
+  endpoint:
+
 # Optional: write URLs of uploaded media files into GeoPackage tables.
 # Empty by default - uncomment and adjust the example below to enable it.
 references: []

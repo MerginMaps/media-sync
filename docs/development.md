@@ -39,6 +39,20 @@ and get objects in it, uploaded test files are not deleted):
   export TEST_AWS_SECRET_ACCESS_KEY=<secret-key>
 ```
 
+Tests of Azure Blob Storage driver do not need an Azure account. They run with [Azurite](https://learn.microsoft.com/azure/storage/common/storage-use-azurite),
+the free emulator from Microsoft, and are skipped if it is not configured:
+```shell
+  docker run -d -p 127.0.0.1:10000:10000 mcr.microsoft.com/azure-storage/azurite:3.38.0 azurite-blob --blobHost 0.0.0.0
+  export TEST_AZURE_STORAGE_ENDPOINT=http://127.0.0.1:10000/devstoreaccount1
+  pipenv run pytest test/test_azure_blob.py
+```
+
+To run them with a real storage account, set these variables instead (the tests create containers named `media-sync-test-*` and delete them):
+```shell
+  export TEST_AZURE_STORAGE_ACCOUNT_NAME=<account_name>
+  export TEST_AZURE_STORAGE_ACCOUNT_KEY=<account_key>
+```
+
 ## Releasing new version
 
 1. Update `version.py`
