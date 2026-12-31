@@ -13,7 +13,7 @@ import typing
 import re
 import enum
 import mimetypes
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 # IMPORTANT: mergin must be imported before boto3/botocore - keep this import first.
 # On import, mergin.client calls truststore.inject_into_ssl(), which replaces ssl.SSLContext.
@@ -28,9 +28,10 @@ from botocore.config import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
 
 import dropbox
-from dropbox.exceptions import ApiError, AuthError
+from dropbox.exceptions import ApiError, DropboxException
 from dropbox.files import WriteMode
-from dropbox.sharing import SharedLinkAlreadyExistsMetadata
+from dropbox.sharing import CreateSharedLinkWithSettingsError
+from requests.exceptions import RequestException
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build, Resource
@@ -373,6 +374,15 @@ class DropboxDriver(Driver):
     def __init__(self, config):
         super(DropboxDriver, self).__init__(config)
 
+        # normalize to /folder (no trailing slash)
+        folder = (config.dropbox.get("folder") or "").strip("/")
+        self.folder = f"/{folder}" if folder else ""
+        # anyone with a shared link can open the file, so links are created only if they are written to references
+        self.create_links = any(
+            all([ref.file, ref.table, ref.local_path_column, ref.driver_path_column])
+            for ref in config.references
+        )
+
         try:
             self.client = dropbox.Dropbox(
                 app_key=config.dropbox.app_key,
@@ -380,14 +390,6 @@ class DropboxDriver(Driver):
                 oauth2_refresh_token=config.dropbox.refresh_token,
             )
             self.client.users_get_current_account()
-
-            self.folder = ""
-            if hasattr(config.dropbox, "folder") and config.dropbox.folder:
-                # Normalize to /folder (no trailing slash)
-                self.folder = "/" + config.dropbox.folder.strip("/")
-
-        except AuthError as e:
-            raise DriverError("Dropbox driver init error: " + str(e))
         except Exception as e:
             raise DriverError("Dropbox driver init error: " + str(e))
 
@@ -398,36 +400,38 @@ class DropboxDriver(Driver):
                 self.client.files_upload(
                     data.read(), dest_path, mode=WriteMode.overwrite
                 )
-            return self._get_shared_link(dest_path)
-        except ApiError as e:
+            return self._get_shared_link(dest_path) if self.create_links else dest_path
+        except (DropboxException, RequestException) as e:
             raise DriverError("Dropbox driver error: " + str(e))
 
     def _get_shared_link(self, path: str) -> str:
-        """Return a direct-download shared link for the given Dropbox path."""
+        """Return a direct-download shared link for the given Dropbox path"""
         try:
-            result = self.client.sharing_create_shared_link_with_settings(path)
-            url = result.url
+            url = self.client.sharing_create_shared_link_with_settings(path).url
         except ApiError as e:
-            if (
-                isinstance(e.error, dropbox.sharing.CreateSharedLinkWithSettingsError)
+            if not (
+                isinstance(e.error, CreateSharedLinkWithSettingsError)
                 and e.error.is_shared_link_already_exists()
             ):
-                metadata = e.error.get_shared_link_already_exists()
-                if isinstance(metadata, SharedLinkAlreadyExistsMetadata):
-                    url = metadata.metadata.url
-                else:
-                    links = self.client.sharing_list_shared_links(
-                        path=path, direct_only=True
-                    ).links
-                    if not links:
-                        raise DriverError(
-                            f"Dropbox driver error: could not retrieve shared link for {path}"
-                        )
-                    url = links[0].url
+                raise
+            # the existing link is usually part of the error, but it is not guaranteed
+            existing = e.error.get_shared_link_already_exists()
+            if existing is not None and existing.is_metadata():
+                url = existing.get_metadata().url
             else:
-                raise DriverError("Dropbox driver error: " + str(e))
-        # Replace ?dl=0 with ?dl=1 for a direct-download URL
-        return url.replace("?dl=0", "?dl=1")
+                links = self.client.sharing_list_shared_links(
+                    path=path, direct_only=True
+                ).links
+                if not links:
+                    raise DriverError(
+                        f"Dropbox driver error: could not retrieve shared link for {path}"
+                    )
+                url = links[0].url
+
+        # dl=0 opens a preview page, dl=1 the file itself, other parameters (rlkey) are needed to open the link
+        parsed = urlparse(url)
+        query = {**dict(parse_qsl(parsed.query)), "dl": "1"}
+        return urlunparse(parsed._replace(query=urlencode(query)))
 
 
 def create_driver(config):

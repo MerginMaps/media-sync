@@ -152,14 +152,9 @@ def validate_config(config):
     ):
         raise ConfigError("Config error: Incorrect GoogleDrive driver settings")
 
-    if config.driver == DriverType.DROPBOX and not (
-        hasattr(config, "dropbox")
-        and hasattr(config.dropbox, "app_key")
-        and hasattr(config.dropbox, "app_secret")
-        and hasattr(config.dropbox, "refresh_token")
-        and config.dropbox.app_key
-        and config.dropbox.app_secret
-        and config.dropbox.refresh_token
+    if config.driver == DriverType.DROPBOX and not all(
+        config.get(f"dropbox.{key}")
+        for key in ["app_key", "app_secret", "refresh_token"]
     ):
         raise ConfigError("Config error: Incorrect Dropbox driver settings")
 

@@ -35,7 +35,6 @@ GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE = os.environ.get(
 DROPBOX_APP_KEY = os.environ.get("TEST_DROPBOX_APP_KEY")
 DROPBOX_APP_SECRET = os.environ.get("TEST_DROPBOX_APP_SECRET")
 DROPBOX_REFRESH_TOKEN = os.environ.get("TEST_DROPBOX_REFRESH_TOKEN")
-DROPBOX_FOLDER = os.environ.get("TEST_DROPBOX_FOLDER", "mediasync-test")
 
 
 @pytest.fixture(scope="function")

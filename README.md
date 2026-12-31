@@ -24,6 +24,7 @@ Not sure where to start? Check out our [quick start](docs/quick_start.md) guide 
 - [AWS S3 setup](docs/aws-s3-setup.md)
 - [S3-compatible storage](docs/s3-compatible.md)
 - [Google Drive setup](docs/google-drive-setup.md)
+- [Dropbox setup](docs/dropbox-setup.md)
 - [For developers](docs/development.md)
 
 <div><a href="https://community.merginmaps.com">Join our community</a> and ask questions!</div>

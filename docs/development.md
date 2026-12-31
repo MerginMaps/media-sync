@@ -39,12 +39,12 @@ and get objects in it, uploaded test files are not deleted):
   export TEST_AWS_SECRET_ACCESS_KEY=<secret-key>
 ```
 
-Tests with Dropbox need an app and its refresh token:
+Tests with Dropbox are skipped unless an app and its refresh token are configured (see the [Dropbox guide](dropbox-setup.md),
+a free account is enough, but the app needs also `files.metadata.read` permission). Files are uploaded to a new folder, which is deleted at the end:
 ```shell
   export TEST_DROPBOX_APP_KEY=<app_key>
   export TEST_DROPBOX_APP_SECRET=<app_secret>
   export TEST_DROPBOX_REFRESH_TOKEN=<refresh_token>
-  export TEST_DROPBOX_FOLDER=mediasync-test
 ```
 
 ## Releasing new version

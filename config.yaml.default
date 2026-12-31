@@ -42,10 +42,13 @@ google_drive:
   folder:
   share_with:
 
+# Dropbox (driver: dropbox), see docs/dropbox-setup.md for how to get the credentials
 dropbox:
+  # key and secret of your Dropbox app and the refresh token of your account (required)
   app_key:
   app_secret:
   refresh_token:
+  # optional folder to store files in
   folder:
 
 # Optional: write URLs of uploaded media files into GeoPackage tables.

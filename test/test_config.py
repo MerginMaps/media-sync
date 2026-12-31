@@ -200,6 +200,27 @@ def test_config_s3_minio_compatibility():
         validate_config(config)
 
 
+def test_config_dropbox():
+    """Dropbox driver settings, folder is optional"""
+    dropbox_config = {
+        "DRIVER": "dropbox",
+        "DROPBOX__APP_KEY": "key",
+        "DROPBOX__APP_SECRET": "secret",
+        "DROPBOX__REFRESH_TOKEN": "token",
+        "DROPBOX__FOLDER": "",
+    }
+    _reset_config()
+    config.update(dropbox_config)
+    validate_config(config)
+
+    for key in ["APP_KEY", "APP_SECRET", "REFRESH_TOKEN"]:
+        config.update({**dropbox_config, f"DROPBOX__{key}": ""})
+        with pytest.raises(
+            ConfigError, match="Config error: Incorrect Dropbox driver settings"
+        ):
+            validate_config(config)
+
+
 def test_config_daemon_max_failed_retries():
     """`max_failed_retries` in `daemon` section must be a non-negative integer"""
     _reset_config()
