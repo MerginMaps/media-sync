@@ -8,7 +8,7 @@ Media-sync signs in to Dropbox as an app of yours. You create the app once, let 
    - Choose `App folder`, so that media-sync can only use its own folder in `Apps`. Choose `Full Dropbox` only if files have to be stored elsewhere.
    - Give the app a name and click `Create app`.
 
-2. **Set permissions**: on the `Permissions` tab, enable `files.content.write`, `sharing.write` and `sharing.read`, and click `Submit`. Do it before the next step, a token only has the permissions which were set when it was created.
+2. **Set permissions**: on the `Permissions` tab, enable `files.content.write`, `files.metadata.read`, `sharing.write` and `sharing.read`, and click `Submit`. Do it before the next step, a token only has the permissions which were set when it was created.
 
 3. **Copy the app key and secret** from the `Settings` tab.
 

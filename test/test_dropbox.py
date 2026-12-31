@@ -13,6 +13,7 @@ import os
 
 import pytest
 from dropbox.exceptions import ApiError, AuthError, RateLimitError
+from dropbox.files import FileMetadata, GetMetadataError, LookupError
 from dropbox.sharing import (
     CreateSharedLinkWithSettingsError,
     FileLinkMetadata,
@@ -55,11 +56,17 @@ def _link(url):
     )
 
 
+def _no_file():
+    error = GetMetadataError.path(LookupError.not_found)
+    return ApiError("request", error, None, None)
+
+
 @pytest.fixture
 def client(mocker):
     """Mocked Dropbox client"""
     client = mocker.MagicMock()
     client.sharing_create_shared_link_with_settings.return_value = _link(LINK)
+    client.files_get_metadata.side_effect = _no_file()
     mocker.patch("drivers.dropbox.Dropbox", return_value=client)
     return client
 
@@ -102,6 +109,34 @@ def test_upload(client, folder, path):
     with open(IMG, "rb") as f:
         assert data == f.read()
     client.sharing_create_shared_link_with_settings.assert_called_once_with(path)
+
+
+def test_upper_and_lower_case(client):
+    """Dropbox does not distinguish them: one file must not replace another, in the move mode it is the only copy"""
+    driver = _driver()
+    driver.upload_file(IMG, "photos/Tree.png")
+    for path in ("photos/tree.png", "Photos/Tree.png"):
+        with pytest.raises(DriverError, match="would replace /media/photos/Tree.png"):
+            driver.upload_file(IMG, path)
+
+    # also when the first one was uploaded some time ago
+    client.files_get_metadata.side_effect = None
+    client.files_get_metadata.return_value = FileMetadata(name="Tree.png")
+    driver = _driver()
+    with pytest.raises(DriverError, match="would replace /media/photos/Tree.png"):
+        driver.upload_file(IMG, "photos/tree.png")
+    client.files_upload.assert_called_once()
+
+    # the same file can be replaced
+    driver.upload_file(IMG, "photos/Tree.png")
+    assert client.files_upload.call_count == 2
+
+    # nothing is uploaded if Dropbox does not tell
+    error = GetMetadataError.path(LookupError.restricted_content)
+    client.files_get_metadata.side_effect = ApiError("request", error, None, None)
+    with pytest.raises(DriverError, match="restricted_content"):
+        driver.upload_file(IMG, "photos/bush.png")
+    assert client.files_upload.call_count == 2
 
 
 def test_direct_link(client):

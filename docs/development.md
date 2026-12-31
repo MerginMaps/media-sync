@@ -40,7 +40,7 @@ and get objects in it, uploaded test files are not deleted):
 ```
 
 Tests with Dropbox are skipped unless an app and its refresh token are configured (see the [Dropbox guide](dropbox-setup.md),
-a free account is enough, but the app needs also `files.metadata.read` permission). Files are uploaded to a new folder, which is deleted at the end:
+a free account is enough). Files are uploaded to a new folder, which is deleted at the end:
 ```shell
   export TEST_DROPBOX_APP_KEY=<app_key>
   export TEST_DROPBOX_APP_SECRET=<app_secret>

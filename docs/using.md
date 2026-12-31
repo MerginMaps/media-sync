@@ -124,6 +124,8 @@ docker run -it \
 
 **Who can open the files:** if `REFERENCES` are set, a shared link is created for each file and written to your project. Anyone who has the link can open the file without signing in, unless your Dropbox team restricts links. Without `REFERENCES` no links are created and the files stay private.
 
+Dropbox does not distinguish upper and lower case: if there are both `Tree.jpg` and `tree.jpg`, the second one is skipped with an error in the log and stays in your project.
+
 Files larger than 150 MB are not supported.
 
 ## Running without Docker

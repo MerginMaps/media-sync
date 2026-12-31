@@ -29,7 +29,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 import dropbox
 from dropbox.exceptions import ApiError, DropboxException
-from dropbox.files import WriteMode
+from dropbox.files import GetMetadataError, WriteMode
 from dropbox.sharing import CreateSharedLinkWithSettingsError
 from requests.exceptions import RequestException
 
@@ -382,6 +382,8 @@ class DropboxDriver(Driver):
             all([ref.file, ref.table, ref.local_path_column, ref.driver_path_column])
             for ref in config.references
         )
+        # files uploaded so far, Dropbox does not distinguish upper and lower case
+        self._uploaded = {}
 
         try:
             self.client = dropbox.Dropbox(
@@ -396,13 +398,37 @@ class DropboxDriver(Driver):
     def upload_file(self, src: str, obj_path: str) -> str:
         dest_path = f"{self.folder}/{obj_path}"
         try:
+            self._check_name(dest_path)
             with open(src, "rb") as data:
                 self.client.files_upload(
                     data.read(), dest_path, mode=WriteMode.overwrite
                 )
+            self._uploaded[dest_path.casefold()] = dest_path
             return self._get_shared_link(dest_path) if self.create_links else dest_path
         except (DropboxException, RequestException) as e:
             raise DriverError("Dropbox driver error: " + str(e))
+
+    def _check_name(self, path: str) -> None:
+        """Refuse to replace another file whose name differs only in upper and lower case, it may be the only copy"""
+        other = self._uploaded.get(path.casefold())
+        if other is None:
+            # it may have been uploaded before media sync was started
+            folder, name = os.path.split(path)
+            try:
+                existing = self.client.files_get_metadata(path).name
+                if existing.casefold() == name.casefold():
+                    other = os.path.join(folder, existing)
+            except ApiError as e:
+                if not (
+                    isinstance(e.error, GetMetadataError)
+                    and e.error.get_path().is_not_found()
+                ):
+                    raise
+        if other not in (None, path):
+            raise DriverError(
+                f"Dropbox driver error: {path} would replace {other}, "
+                "Dropbox does not distinguish upper and lower case"
+            )
 
     def _get_shared_link(self, path: str) -> str:
         """Return a direct-download shared link for the given Dropbox path"""
