@@ -209,8 +209,8 @@ class SyncedFiles:
     def from_config(cls) -> "SyncedFiles":
         return cls(config.working_dir, config.mergin.url, config.mergin.project_name)
 
-    def load(self) -> typing.Dict[str, str]:
-        """Returns destinations of synced files by their path in the project"""
+    def load(self) -> typing.Dict[str, typing.Optional[str]]:
+        """Returns destinations of synced files by their path in the project, None if the last sync of a file failed"""
         try:
             with open(self.path) as f:
                 data = json.load(f)
@@ -223,7 +223,7 @@ class SyncedFiles:
             logger.warning(f"Unable to read list of synced files: {e}")
             return {}
 
-    def add(self, files: typing.Dict[str, str]) -> None:
+    def add(self, files: typing.Dict[str, typing.Optional[str]]) -> None:
         if not files:
             return
         data = {
@@ -497,48 +497,14 @@ def _update_references(files, only_missing=False):
             raise MediaSyncError("SQLITE error: " + str(e))
 
 
-def _find_late_references(gpkg_cur, ref, synced_files):
+def _find_late_references(synced_files):
     """Find files which are already synced, but some features still wait for their link. These features were added
     after the sync of the file, e.g. as copies of another feature.
+    :param synced_files: dict destinations by local path, None for files which failed to sync
     :return: dict destinations of the files by local path
     """
-    table = _quote_identifier(ref.table)
-    local = _quote_identifier(ref.local_path_column)
-    dest = _quote_identifier(ref.driver_path_column)
-
-    if config.operation_mode == "move":
-        gpkg_cur.execute(f"SELECT DISTINCT {local} FROM {table} WHERE {local} != ''")
-        # a file which is (again) in the project needs to be synced first
-        return {
-            path: synced_files[path]
-            for (path,) in gpkg_cur.fetchall()
-            if synced_files.get(path)
-            and not os.path.exists(os.path.join(project_dir(), path))
-        }
-
-    # other features may have the link even if the file was synced by older version
-    gpkg_cur.execute(
-        f"SELECT late.{local}, synced.{dest} FROM {table} AS late JOIN {table} AS synced ON late.{local} = synced.{local} "
-        f"WHERE late.{local} != '' AND COALESCE(late.{dest}, '') = '' AND COALESCE(synced.{dest}, '') != '' "
-        # the last one is used, i.e. link of the oldest feature
-        "ORDER BY synced.rowid DESC"
-    )
-    files = dict(gpkg_cur.fetchall())
-    gpkg_cur.execute(
-        f"SELECT DISTINCT {local} FROM {table} WHERE {local} != '' AND COALESCE({dest}, '') = ''"
-    )
-    for (path,) in gpkg_cur.fetchall():
-        if synced_files.get(path):
-            files[path] = synced_files[path]
-    return files
-
-
-def _update_late_references():
-    """Update references to media files which were added after the files had been synced
-    :return: bool True if there were any
-    """
-    synced_files = SyncedFiles.from_config().load()
-    late_files = {}
+    waiting = set()
+    links = {}
     for ref in config.references:
         if not all(
             [ref.file, ref.table, ref.local_path_column, ref.driver_path_column]
@@ -547,14 +513,42 @@ def _update_late_references():
         gpkg_path = os.path.join(project_dir(), ref.file)
         if not os.path.isfile(gpkg_path):
             continue
+        table = _quote_identifier(ref.table)
+        local = _quote_identifier(ref.local_path_column)
+        dest = _quote_identifier(ref.driver_path_column)
         try:
             with contextlib.closing(sqlite3.connect(gpkg_path)) as gpkg_conn:
-                late_files.update(
-                    _find_late_references(gpkg_conn.cursor(), ref, synced_files)
-                )
+                sql = f"SELECT DISTINCT {local} FROM {table} WHERE {local} != ''"
+                if config.operation_mode == "move":
+                    # a file which is (again) in the project needs to be synced first
+                    waiting.update(
+                        path
+                        for (path,) in gpkg_conn.execute(sql)
+                        if not os.path.exists(os.path.join(project_dir(), path))
+                    )
+                    continue
+                sql += f" AND COALESCE({dest}, '') = ''"
+                waiting.update(path for (path,) in gpkg_conn.execute(sql))
+                # other features may have the link even if the file was synced by older version
+                for path, link in gpkg_conn.execute(
+                    f"SELECT DISTINCT {local}, {dest} FROM {table} "
+                    f"WHERE {local} != '' AND COALESCE({dest}, '') != ''"
+                ):
+                    links.setdefault(path, set()).add(link)
         except sqlite3.OperationalError as e:
             raise MediaSyncError("SQLITE error: " + str(e))
 
+    # if the features do not agree, some links were set by hand and there is no way to tell which ones
+    known = {path: min(found) for path, found in links.items() if len(found) == 1}
+    known.update(synced_files)
+    return {path: known[path] for path in sorted(waiting) if known.get(path)}
+
+
+def _update_late_references():
+    """Update references to media files which were added after the files had been synced
+    :return: bool True if there were any
+    """
+    late_files = _find_late_references(SyncedFiles.from_config().load())
     if late_files:
         logger.info(f"Found new references to {len(late_files)} files synced before")
         _update_references(late_files, only_missing=True)
@@ -582,6 +576,7 @@ def _sync_files(driver, files):
     """Upload media files to external drive and update references to them"""
     logger.info("Synchronizing files with external drive...")
     migrated_files = {}
+    failed_files = {}
 
     # TODO make async and parallel for better performance
     for file in files:
@@ -597,9 +592,11 @@ def _sync_files(driver, files):
             migrated_files[file["path"]] = dest
         except DriverError as e:
             logger.error(f"Failed to upload {file['path']}: " + str(e))
+            # there may be an older file with the same name, new references have to wait for this one
+            failed_files[file["path"]] = None
             continue
 
-    SyncedFiles.from_config().add(migrated_files)
+    SyncedFiles.from_config().add({**migrated_files, **failed_files})
 
     # update reference table (if applicable)
     _update_references(migrated_files)

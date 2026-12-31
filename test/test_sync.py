@@ -6,10 +6,12 @@ Copyright (C) 2021 Lutra Consulting
 License: MIT
 """
 
+import contextlib
 import pytest
 import os
 import shutil
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -18,6 +20,7 @@ from mergin import MerginClient, MerginProject, ClientError
 from drivers import S3Driver, LocalDriver, GoogleDriveDriver, DriverError
 from media_sync import (
     SyncedFiles,
+    _find_late_references,
     main,
     config,
     mc_pull,
@@ -1335,6 +1338,9 @@ def test_references_added_after_sync(mc, operation_mode, list_stored):
         ("no photo", None, None),
         ("empty", "", ""),
     ]
+    if not list_stored:
+        # the right link would not be known, see test_links_of_other_features
+        late_notes.remove(("own link", "img1.png", "manual_url"))
     _push_server_change(full_project_name, _add_notes(*late_notes))
     version = int(mc.project_info(full_project_name)["version"][1:])
 
@@ -1392,6 +1398,101 @@ def test_file_added_again_after_move(mc, mocker):
     media_sync_push(mc, driver, files_to_sync)
     link = os.path.join(driver_dir, "img1.png")
     assert _synced_notes(work_project_dir) == synced_notes + [("new", None, link)]
+
+
+def test_references_wait_for_replaced_file(mc, mocker):
+    """New features do not get the link of an older file with the same path while the new one fails to sync"""
+    full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
+        mc, "mediasync_late_replaced", "copy"
+    )
+    driver = LocalDriver(config)
+    media_sync_push(mc, driver, mc_download(mc))
+    synced_notes = _synced_notes(work_project_dir)
+
+    def replace_photo(project_dir):
+        shutil.copyfile(
+            os.path.join(TEST_DATA_DIR, "images", "img2.jpg"),
+            os.path.join(project_dir, "img1.png"),
+        )
+        _add_notes(("new", "img1.png", None))(project_dir)
+
+    _push_server_change(full_project_name, replace_photo)
+    files_to_sync = mc_pull(mc)
+    assert [f["path"] for f in files_to_sync] == ["img1.png"]
+    mocker.patch.object(driver, "upload_file", side_effect=DriverError("disk is full"))
+    media_sync_push(mc, driver, files_to_sync)
+    mocker.stopall()
+    waiting = synced_notes + [("new", "img1.png", None)]
+    assert _synced_notes(work_project_dir) == waiting
+    # neither with the next sync
+    media_sync_push(mc, driver, mc_pull(mc))
+    assert _synced_notes(work_project_dir) == waiting
+
+    media_sync_push(mc, driver, files_to_sync)
+    link = os.path.join(driver_dir, "img1.png")
+    assert _synced_notes(work_project_dir) == synced_notes + [("new", "img1.png", link)]
+
+
+@pytest.fixture
+def late_tables(tmp_path):
+    """Returns function which creates tables with (photo, link) and finds files whose links are missing in them"""
+
+    def find(synced_files, *tables):
+        project_path = tmp_path / "survey"
+        project_path.mkdir(exist_ok=True)
+        with contextlib.closing(sqlite3.connect(project_path / "s.gpkg")) as conn:
+            for number, rows in enumerate(tables):
+                conn.execute(f"DROP TABLE IF EXISTS t{number}")
+                conn.execute(f"CREATE TABLE t{number} (photo TEXT, link TEXT)")
+                conn.executemany(f"INSERT INTO t{number} VALUES (?, ?)", rows)
+            conn.commit()
+        config.update(
+            {
+                "MERGIN__PROJECT_NAME": "workspace/survey",
+                "WORKING_DIR": str(tmp_path),
+                "OPERATION_MODE": "copy",
+                "REFERENCES": [
+                    {
+                        "file": "s.gpkg",
+                        "table": f"t{number}",
+                        "local_path_column": "photo",
+                        "driver_path_column": "link",
+                    }
+                    for number in range(len(tables))
+                ],
+            }
+        )
+        return _find_late_references(synced_files)
+
+    return find
+
+
+def test_links_of_other_features(late_tables):
+    """Link of another feature is used only if there is no doubt about it"""
+    late = ("a.jpg", None)
+    linked = ("a.jpg", "https://drive/a.jpg")
+    by_hand = ("a.jpg", "https://example.com/mine")
+    found = {"a.jpg": "https://drive/a.jpg"}
+    assert late_tables({}, [linked, late, ("b.jpg", "")]) == found
+    # the order of features and tables does not matter
+    assert late_tables({}, [by_hand, linked, late]) == {}
+    assert late_tables({}, [linked, by_hand, late]) == {}
+    assert late_tables({}, [linked, late], [by_hand, late]) == {}
+    assert late_tables({}, [by_hand, late], [linked, late]) == {}
+    assert late_tables({}, [linked], [late]) == found
+    # what media sync did itself is always known
+    assert late_tables(found, [by_hand, late], [("a.jpg", "other"), late]) == found
+    # the file has been replaced and the new one is not synced yet
+    assert late_tables({"a.jpg": None}, [linked, late]) == {}
+
+
+def test_many_features_with_one_file(late_tables):
+    """Time needed grows with number of features, not with its square"""
+    link = "https://drive/a.jpg"
+    rows = [("a.jpg", link)] * 20000 + [("a.jpg", None)] * 20000
+    start = time.monotonic()
+    assert late_tables({}, rows) == {"a.jpg": link}
+    assert time.monotonic() - start < 5
 
 
 def test_synced_files(tmp_path, caplog):
