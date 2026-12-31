@@ -6,10 +6,12 @@ Copyright (C) 2021 Lutra Consulting
 License: MIT
 """
 
+import contextlib
 import pytest
 import os
 import shutil
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timezone
 
@@ -17,6 +19,8 @@ from mergin import MerginClient, MerginProject, ClientError
 
 from drivers import S3Driver, LocalDriver, GoogleDriveDriver, DriverError
 from media_sync import (
+    SyncedFiles,
+    _find_late_references,
     main,
     config,
     mc_pull,
@@ -1283,3 +1287,236 @@ def test_sync_not_recovered(mc):
 
     assert mc_pull(mc) == []
     assert mc.project_info(full_project_name)["version"] == "v1"
+
+
+def _synced_notes(project_dir):
+    """Returns features ordered by their id as list of (name, photo, ext_url)"""
+    gpkg_conn = sqlite3.connect(os.path.join(project_dir, "survey.gpkg"))
+    notes = gpkg_conn.execute(
+        "SELECT name, photo, ext_url FROM notes ORDER BY fid"
+    ).fetchall()
+    gpkg_conn.close()
+    return notes
+
+
+def _add_notes(*notes):
+    """Returns change adding features with given (name, photo, ext_url)"""
+
+    def change(project_dir):
+        for note in notes:
+            values = ", ".join("NULL" if v is None else f"'{v}'" for v in note)
+            _update_survey(
+                project_dir,
+                f"insert into notes (name, photo, ext_url) values ({values})",
+            )
+
+    return change
+
+
+@pytest.mark.parametrize("operation_mode", ["copy", "move"])
+@pytest.mark.parametrize("list_stored", [True, False], ids=["list", "no-list"])
+def test_references_added_after_sync(mc, operation_mode, list_stored):
+    """Features added after the sync of a file they reference (e.g. copies of a feature) get its link too"""
+    project_name = f"mediasync_late_{operation_mode}_{list_stored}"
+    full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
+        mc, project_name, operation_mode
+    )
+    driver = LocalDriver(config)
+    media_sync_push(mc, driver, mc_download(mc))
+    synced_notes = _synced_notes(work_project_dir)
+    link = os.path.join(driver_dir, "img1.png")
+    assert link in [note[2] for note in synced_notes]
+    if not list_stored:
+        # files were synced by version which did not store the list
+        SyncedFiles.from_config().path.unlink()
+
+    late_notes = [
+        ("copy", "img1.png", None),
+        ("another copy", "img1.png", ""),
+        ("own link", "img1.png", "manual_url"),
+        ("not sent yet", "missing.png", None),
+        ("no photo", None, None),
+        ("empty", "", ""),
+    ]
+    if not list_stored:
+        # the right link would not be known, see test_links_of_other_features
+        late_notes.remove(("own link", "img1.png", "manual_url"))
+    _push_server_change(full_project_name, _add_notes(*late_notes))
+    version = int(mc.project_info(full_project_name)["version"][1:])
+
+    # there is no new file to sync
+    files_to_sync = mc_pull(mc)
+    assert files_to_sync == []
+    media_sync_push(mc, driver, files_to_sync)
+
+    if operation_mode == "copy":
+        # the link is known from the other feature even without the list
+        expected = [("copy", "img1.png", link), ("another copy", "img1.png", link)]
+        expected += late_notes[2:]
+    elif list_stored:
+        expected = [("copy", None, link), ("another copy", None, link)]
+        expected += [("own link", None, link)] + late_notes[3:]
+    else:
+        expected = late_notes
+    updated = expected != late_notes
+    version += updated
+    check_dir = os.path.join(TMP_DIR, project_name + "_check")
+    _server_synced_references(mc, full_project_name, check_dir)
+    assert _synced_notes(check_dir) == synced_notes + expected
+    assert mc.project_info(full_project_name)["version"] == f"v{version}"
+
+    # nothing is left for the next sync
+    media_sync_push(mc, driver, mc_pull(mc))
+    assert mc.project_info(full_project_name)["version"] == f"v{version}"
+
+
+def test_file_added_again_after_move(mc, mocker):
+    """New file with the same path as a file moved before is not mistaken for it"""
+    full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
+        mc, "mediasync_late_again", "move"
+    )
+    driver = LocalDriver(config)
+    media_sync_push(mc, driver, mc_download(mc))
+    synced_notes = _synced_notes(work_project_dir)
+
+    def add_photo(project_dir):
+        shutil.copyfile(
+            os.path.join(TEST_DATA_DIR, "images", "img2.jpg"),
+            os.path.join(project_dir, "img1.png"),
+        )
+        _add_notes(("new", "img1.png", None))(project_dir)
+
+    _push_server_change(full_project_name, add_photo)
+    files_to_sync = mc_pull(mc)
+    assert [f["path"] for f in files_to_sync] == ["img1.png"]
+    mocker.patch.object(driver, "upload_file", side_effect=DriverError("disk is full"))
+    media_sync_push(mc, driver, files_to_sync)
+    mocker.stopall()
+    # the reference waits for the file
+    assert _synced_notes(work_project_dir) == synced_notes + [("new", "img1.png", None)]
+
+    media_sync_push(mc, driver, files_to_sync)
+    link = os.path.join(driver_dir, "img1.png")
+    assert _synced_notes(work_project_dir) == synced_notes + [("new", None, link)]
+
+
+def test_references_wait_for_replaced_file(mc, mocker):
+    """New features do not get the link of an older file with the same path while the new one fails to sync"""
+    full_project_name, work_project_dir, driver_dir = _setup_recovery_test(
+        mc, "mediasync_late_replaced", "copy"
+    )
+    driver = LocalDriver(config)
+    media_sync_push(mc, driver, mc_download(mc))
+    synced_notes = _synced_notes(work_project_dir)
+
+    def replace_photo(project_dir):
+        shutil.copyfile(
+            os.path.join(TEST_DATA_DIR, "images", "img2.jpg"),
+            os.path.join(project_dir, "img1.png"),
+        )
+        _add_notes(("new", "img1.png", None))(project_dir)
+
+    _push_server_change(full_project_name, replace_photo)
+    files_to_sync = mc_pull(mc)
+    assert [f["path"] for f in files_to_sync] == ["img1.png"]
+    mocker.patch.object(driver, "upload_file", side_effect=DriverError("disk is full"))
+    media_sync_push(mc, driver, files_to_sync)
+    mocker.stopall()
+    waiting = synced_notes + [("new", "img1.png", None)]
+    assert _synced_notes(work_project_dir) == waiting
+    # neither with the next sync
+    media_sync_push(mc, driver, mc_pull(mc))
+    assert _synced_notes(work_project_dir) == waiting
+
+    media_sync_push(mc, driver, files_to_sync)
+    link = os.path.join(driver_dir, "img1.png")
+    assert _synced_notes(work_project_dir) == synced_notes + [("new", "img1.png", link)]
+
+
+@pytest.fixture
+def late_tables(tmp_path):
+    """Returns function which creates tables with (photo, link) and finds files whose links are missing in them"""
+
+    def find(synced_files, *tables):
+        project_path = tmp_path / "survey"
+        project_path.mkdir(exist_ok=True)
+        with contextlib.closing(sqlite3.connect(project_path / "s.gpkg")) as conn:
+            for number, rows in enumerate(tables):
+                conn.execute(f"DROP TABLE IF EXISTS t{number}")
+                conn.execute(f"CREATE TABLE t{number} (photo TEXT, link TEXT)")
+                conn.executemany(f"INSERT INTO t{number} VALUES (?, ?)", rows)
+            conn.commit()
+        config.update(
+            {
+                "MERGIN__PROJECT_NAME": "workspace/survey",
+                "WORKING_DIR": str(tmp_path),
+                "OPERATION_MODE": "copy",
+                "REFERENCES": [
+                    {
+                        "file": "s.gpkg",
+                        "table": f"t{number}",
+                        "local_path_column": "photo",
+                        "driver_path_column": "link",
+                    }
+                    for number in range(len(tables))
+                ],
+            }
+        )
+        return _find_late_references(synced_files)
+
+    return find
+
+
+def test_links_of_other_features(late_tables):
+    """Link of another feature is used only if there is no doubt about it"""
+    late = ("a.jpg", None)
+    linked = ("a.jpg", "https://drive/a.jpg")
+    by_hand = ("a.jpg", "https://example.com/mine")
+    found = {"a.jpg": "https://drive/a.jpg"}
+    assert late_tables({}, [linked, late, ("b.jpg", "")]) == found
+    # the order of features and tables does not matter
+    assert late_tables({}, [by_hand, linked, late]) == {}
+    assert late_tables({}, [linked, by_hand, late]) == {}
+    assert late_tables({}, [linked, late], [by_hand, late]) == {}
+    assert late_tables({}, [by_hand, late], [linked, late]) == {}
+    assert late_tables({}, [linked], [late]) == found
+    # what media sync did itself is always known
+    assert late_tables(found, [by_hand, late], [("a.jpg", "other"), late]) == found
+    # the file has been replaced and the new one is not synced yet
+    assert late_tables({"a.jpg": None}, [linked, late]) == {}
+
+
+def test_many_features_with_one_file(late_tables):
+    """Time needed grows with number of features, not with its square"""
+    link = "https://drive/a.jpg"
+    rows = [("a.jpg", link)] * 20000 + [("a.jpg", None)] * 20000
+    start = time.monotonic()
+    assert late_tables({}, rows) == {"a.jpg": link}
+    assert time.monotonic() - start < 5
+
+
+def test_synced_files(tmp_path, caplog):
+    """List of synced files is kept per project and problems with it do not stop the sync"""
+    synced_files = SyncedFiles(str(tmp_path), "https://server", "workspace/survey")
+    assert synced_files.load() == {}
+    synced_files.add({})
+    assert not synced_files.path.exists()
+    synced_files.add({"a.jpg": "link a", "photos/é.jpg": "link b"})
+    synced_files.add({"a.jpg": "new link a"})
+    expected = {"a.jpg": "new link a", "photos/é.jpg": "link b"}
+    assert synced_files.load() == expected
+    assert os.listdir(tmp_path) == [".survey_synced_files.json"]
+
+    # the same directory is used for projects with the same name in other workspaces
+    assert SyncedFiles(str(tmp_path), "https://server", "other/survey").load() == {}
+    assert SyncedFiles(str(tmp_path), "https://other", "workspace/survey").load() == {}
+    assert not caplog.records
+
+    synced_files.path.write_text('{"url": ')
+    assert synced_files.load() == {}
+    assert "Unable to read list of synced files" in caplog.text
+    synced_files.add({"a.jpg": "link a"})
+    assert synced_files.load() == {"a.jpg": "link a"}
+
+    SyncedFiles(str(tmp_path / "missing"), "https://server", "w/survey").add({"a": "b"})
+    assert "Unable to store list of synced files" in caplog.text
