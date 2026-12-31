@@ -114,9 +114,38 @@ or as a daemon syncing periodically:
   pipenv run python3 media_sync_daemon.py
 ```
 
+## Running once instead of all the time
+With `--single-run`, media-sync syncs once and exits, so nothing has to keep running between syncs. Let a scheduler (e.g. cron) start it:
+```shell
+  pipenv run python3 media_sync_daemon.py --single-run
+```
+
+With Docker, create the container once and start **the same container** again for each sync. It keeps the downloaded project and the
+Mergin Maps auth token, while a new container (`docker run`) would download the project and sync all files again:
+```shell
+docker create \
+  --name mergin-media-sync \
+  -e MERGIN__USERNAME=john \
+  -e MERGIN__PASSWORD=myStrongPassword \
+  -e MERGIN__PROJECT_NAME=john/my_project \
+  lutraconsulting/mergin-media-sync python3 media_sync_daemon.py --single-run
+
+docker start -a mergin-media-sync
+```
+For example, to sync every hour with cron:
+```
+0 * * * * docker start -a mergin-media-sync
+```
+
+The exit code is `0` after a sync and `1` if it failed, e.g. when Mergin Maps server is not available. A failed sync
+is not retried until the next run. Files that can not be uploaded are logged and do not change the exit code.
+Without Docker, make sure that a run has finished before the next one starts.
+
 ## Useful command line options of the daemon
 
 - `config_file_name.yaml` The file name with path of yaml config can be provided. By default the tool uses `config.yaml` file from the current directory.
+
+- `--single-run` sync just once and exit, see [Running once instead of all the time](#running-once-instead-of-all-the-time).
 
 - `--log-file` specify file to store log info into. If it is not set the log info will only be printed to the console.
 
