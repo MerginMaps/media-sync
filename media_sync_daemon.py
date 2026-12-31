@@ -73,6 +73,20 @@ def run_sync_cycle(mc, driver):
     logger.info("Sync complete.")
 
 
+def run_once(driver) -> None:
+    """Sync once and return. Failures are not retried here but make the process exit with an error,
+    so that whatever has started it (e.g. cron) can report them and start it again."""
+    try:
+        logger.info("Logging in to Mergin maps server...")
+        mc = create_mergin_client()
+        run_sync_cycle(mc, driver)
+    except MediaSyncError as e:
+        handle_error_and_exit(f"Media sync error: {e}")
+    except Exception as e:
+        logger.exception(f"Unexpected error: {e!r}")
+        handle_error_and_exit("Sync has failed")
+
+
 def run_daemon(driver, sleep_time: int, max_failed_retries: int) -> None:
     """Keep syncing until killed. Failures (including login and initial download) are retried within
     this process with exponential backoff instead of exiting, so the daemon does not
@@ -159,6 +173,11 @@ def main():
         help="Path to file with configuration. Default is ./config.yaml",
     )
     parser.add_argument(
+        "--single-run",
+        action="store_true",
+        help="Sync just once and exit, instead of running in infinite loop.",
+    )
+    parser.add_argument(
         "--log-file",
         default="",
         help="Store logging also to file.",
@@ -186,15 +205,19 @@ def main():
     except (IOError, ConfigError) as e:
         handle_error_and_exit(f"Configuration error: {e}")
 
-    sleep_time = config.as_int("daemon.sleep_time")
-    max_failed_retries = config.get(
-        "daemon.max_failed_retries", default=DEFAULT_MAX_FAILED_RETRIES, cast="@int"
-    )
-
     try:
         driver = create_driver(config)
     except DriverError as e:
         handle_error_and_exit(f"Driver error: {e}")
+
+    if args.single_run:
+        run_once(driver)
+        return
+
+    sleep_time = config.as_int("daemon.sleep_time")
+    max_failed_retries = config.get(
+        "daemon.max_failed_retries", default=DEFAULT_MAX_FAILED_RETRIES, cast="@int"
+    )
 
     logger.info("Entering sync loop...")
     run_daemon(driver, sleep_time, max_failed_retries)
