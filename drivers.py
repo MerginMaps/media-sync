@@ -13,7 +13,7 @@ import typing
 import re
 import enum
 import mimetypes
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import quote, urlparse, urlunparse
 
 # IMPORTANT: mergin must be imported before boto3/botocore - keep this import first.
 # On import, mergin.client calls truststore.inject_into_ssl(), which replaces ssl.SSLContext.
@@ -23,7 +23,7 @@ from urllib.parse import urlparse, urlunparse
 import mergin  # noqa: F401
 
 from azure.core.exceptions import AzureError
-from azure.storage.blob import BlobServiceClient
+from azure.storage.blob import BlobServiceClient, ContentSettings
 
 import boto3
 from boto3.exceptions import S3UploadFailedError
@@ -370,39 +370,57 @@ class AzureBlobDriver(Driver):
 
     def __init__(self, config):
         super(AzureBlobDriver, self).__init__(config)
+        azure = config.azure_blob
+
+        self.blob_path_prefix = (azure.get("blob_path_prefix") or "").strip("/")
+        self.public_url = (azure.get("public_url") or "").rstrip("/")
+        endpoint = (
+            azure.get("endpoint")
+            or f"https://{azure.account_name}.blob.core.windows.net"
+        )
 
         try:
-            self.account_name = config.azure_blob.account_name
-            connection_string = (
-                f"DefaultEndpointsProtocol=https;"
-                f"AccountName={self.account_name};"
-                f"AccountKey={config.azure_blob.account_key};"
-                f"EndpointSuffix=core.windows.net"
+            service_client = BlobServiceClient(
+                endpoint,
+                credential={
+                    "account_name": azure.account_name,
+                    "account_key": azure.account_key,
+                },
             )
-            service_client = BlobServiceClient.from_connection_string(connection_string)
-            self.container = config.azure_blob.container
-            container_client = service_client.get_container_client(self.container)
-            if not container_client.exists():
-                container_client.create_container()
-            self.client = container_client
-
-            self.blob_path_prefix = None
-            if hasattr(config.azure_blob, "blob_path_prefix"):
-                if config.azure_blob.blob_path_prefix:
-                    self.blob_path_prefix = config.azure_blob.blob_path_prefix
-
-        except AzureError as e:
+            self.client = service_client.get_container_client(azure.container)
+            self._ensure_container(azure.get("create_container", True))
+        except (AzureError, ValueError) as e:
             raise DriverError("Azure Blob Storage driver init error: " + str(e))
+
+    def _ensure_container(self, create_container):
+        """Check that container exists, optionally create it"""
+        if self.client.exists():
+            return
+        if not create_container:
+            raise DriverError(
+                "Azure Blob Storage driver init error: "
+                f"container {self.client.container_name} does not exist"
+            )
+        self.client.create_container()
 
     def upload_file(self, src: str, obj_path: str) -> str:
         if self.blob_path_prefix:
             obj_path = f"{self.blob_path_prefix}/{obj_path}"
         try:
             with open(src, "rb") as data:
-                self.client.upload_blob(name=obj_path, data=data, overwrite=True)
+                blob = self.client.upload_blob(
+                    name=obj_path,
+                    data=data,
+                    overwrite=True,
+                    content_settings=ContentSettings(
+                        content_type=guess_content_type(src)
+                    ),
+                )
         except AzureError as e:
             raise DriverError("Azure Blob Storage driver error: " + str(e))
-        return f"https://{self.account_name}.blob.core.windows.net/{self.container}/{obj_path}"
+        if self.public_url:
+            return f"{self.public_url}/{quote(obj_path)}"
+        return blob.url
 
 
 def create_driver(config):

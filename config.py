@@ -152,16 +152,20 @@ def validate_config(config):
     ):
         raise ConfigError("Config error: Incorrect GoogleDrive driver settings")
 
-    if config.driver == DriverType.AZURE and not (
-        hasattr(config, "azure_blob")
-        and hasattr(config.azure_blob, "account_name")
-        and hasattr(config.azure_blob, "account_key")
-        and hasattr(config.azure_blob, "container")
-        and config.azure_blob.account_name
-        and config.azure_blob.account_key
-        and config.azure_blob.container
-    ):
-        raise ConfigError("Config error: Incorrect Azure Blob Storage driver settings")
+    if config.driver == DriverType.AZURE:
+        if not all(
+            config.get(f"azure_blob.{key}")
+            for key in ["account_name", "account_key", "container"]
+        ):
+            raise ConfigError(
+                "Config error: Incorrect Azure Blob Storage driver settings"
+            )
+        if config.get("azure_blob.create_container") in (None, ""):
+            config.set("azure_blob.create_container", True)
+        config.set(
+            "azure_blob.create_container",
+            config.as_bool("azure_blob.create_container"),
+        )
 
 
 def update_config_path(

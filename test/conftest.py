@@ -32,9 +32,19 @@ GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE = os.environ.get(
     "TEST_GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE"
 )
 
-AZURE_STORAGE_ACCOUNT_NAME = os.environ.get("TEST_AZURE_STORAGE_ACCOUNT_NAME")
-AZURE_STORAGE_ACCOUNT_KEY = os.environ.get("TEST_AZURE_STORAGE_ACCOUNT_KEY")
-AZURE_STORAGE_CONTAINER = os.environ.get("TEST_AZURE_STORAGE_CONTAINER")
+# Azurite (emulator) or a real storage account, tests are skipped if neither is set
+AZURE_STORAGE_ENDPOINT = os.environ.get("TEST_AZURE_STORAGE_ENDPOINT")
+AZURE_STORAGE_CONFIGURED = bool(
+    AZURE_STORAGE_ENDPOINT or os.environ.get("TEST_AZURE_STORAGE_ACCOUNT_NAME")
+)
+# the default is the account built in Azurite, its key is public and the same for everyone
+AZURE_STORAGE_ACCOUNT_NAME = os.environ.get(
+    "TEST_AZURE_STORAGE_ACCOUNT_NAME", "devstoreaccount1"
+)
+AZURE_STORAGE_ACCOUNT_KEY = os.environ.get(
+    "TEST_AZURE_STORAGE_ACCOUNT_KEY",
+    "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==",
+)
 
 
 @pytest.fixture(scope="function")
@@ -63,6 +73,9 @@ def setup_config():
             "AZURE_BLOB__ACCOUNT_KEY": "",
             "AZURE_BLOB__CONTAINER": "",
             "AZURE_BLOB__BLOB_PATH_PREFIX": "",
+            "AZURE_BLOB__CREATE_CONTAINER": "",
+            "AZURE_BLOB__PUBLIC_URL": "",
+            "AZURE_BLOB__ENDPOINT": "",
             "DAEMON__MAX_FAILED_RETRIES": 10,
         }
     )

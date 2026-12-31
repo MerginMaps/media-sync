@@ -49,9 +49,10 @@ from .conftest import (
     AWS_SECRET_ACCESS_KEY,
     GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE,
     GOOGLE_DRIVE_FOLDER,
+    AZURE_STORAGE_CONFIGURED,
+    AZURE_STORAGE_ENDPOINT,
     AZURE_STORAGE_ACCOUNT_NAME,
     AZURE_STORAGE_ACCOUNT_KEY,
-    AZURE_STORAGE_CONTAINER,
     cleanup,
     prepare_mergin_project,
 )
@@ -919,8 +920,12 @@ def test_google_drive_backend(mc):
     assert os.path.exists(os.path.join(work_project_dir, "images", "img2.jpg"))
 
 
+@pytest.mark.skipif(
+    not AZURE_STORAGE_CONFIGURED,
+    reason="Azure Blob Storage for testing is not configured",
+)
 def test_azure_blob_backend(mc):
-    """Test media sync connected to Azure Blob Storage backend (needs valid Azure credentials)"""
+    """Test media sync connected to Azure Blob Storage, URLs of files are written to references"""
     project_name = "mediasync_test_azure"
     full_project_name = WORKSPACE + "/" + project_name
     work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
@@ -928,93 +933,24 @@ def test_azure_blob_backend(mc):
     cleanup(mc, full_project_name, [os.path.dirname(work_project_dir)])
     prepare_mergin_project(mc, full_project_name)
 
-    # invalid config - missing required fields
     config.update(
         {
-            "MERGIN__USERNAME": API_USER,
-            "MERGIN__PASSWORD": USER_PWD,
-            "MERGIN__URL": SERVER_URL,
             "MERGIN__PROJECT_NAME": full_project_name,
             "WORKING_DIR": os.path.dirname(work_project_dir),
             "OPERATION_MODE": "copy",
             "REFERENCES": [
                 {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
+                    "file": "survey.gpkg",
+                    "table": "notes",
+                    "local_path_column": "photo",
+                    "driver_path_column": "ext_url",
                 }
             ],
             "DRIVER": "azure",
-            "AZURE_BLOB__ACCOUNT_NAME": AZURE_STORAGE_ACCOUNT_NAME,
-            "AZURE_BLOB__ACCOUNT_KEY": "",
-            "AZURE_BLOB__CONTAINER": AZURE_STORAGE_CONTAINER,
-        }
-    )
-
-    with pytest.raises(ConfigError):
-        validate_config(config)
-
-    # patch config to fit testing purposes
-    config.update(
-        {
-            "MERGIN__USERNAME": API_USER,
-            "MERGIN__PASSWORD": USER_PWD,
-            "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
-            "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
-                }
-            ],
-            "DRIVER": "azure",
+            "AZURE_BLOB__ENDPOINT": AZURE_STORAGE_ENDPOINT,
             "AZURE_BLOB__ACCOUNT_NAME": AZURE_STORAGE_ACCOUNT_NAME,
             "AZURE_BLOB__ACCOUNT_KEY": AZURE_STORAGE_ACCOUNT_KEY,
-            "AZURE_BLOB__CONTAINER": AZURE_STORAGE_CONTAINER,
-        }
-    )
-
-    main()
-
-    # verify files were uploaded to Azure Blob Storage
-    driver = AzureBlobDriver(config)
-    blob_names = [b.name for b in driver.client.list_blobs()]
-    assert "img1.png" in blob_names
-    assert "images/img2.jpg" in blob_names
-
-    # files in mergin project still exist (copy mode)
-    assert os.path.exists(os.path.join(work_project_dir, "img1.png"))
-    assert os.path.exists(os.path.join(work_project_dir, "images", "img2.jpg"))
-
-    # test with blob_path_prefix
-    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir)])
-    prepare_mergin_project(mc, full_project_name)
-
-    config.update(
-        {
-            "MERGIN__USERNAME": API_USER,
-            "MERGIN__PASSWORD": USER_PWD,
-            "MERGIN__URL": SERVER_URL,
-            "MERGIN__PROJECT_NAME": full_project_name,
-            "WORKING_DIR": os.path.dirname(work_project_dir),
-            "OPERATION_MODE": "copy",
-            "REFERENCES": [
-                {
-                    "file": None,
-                    "table": None,
-                    "local_path_column": None,
-                    "driver_path_column": None,
-                }
-            ],
-            "DRIVER": "azure",
-            "AZURE_BLOB__ACCOUNT_NAME": AZURE_STORAGE_ACCOUNT_NAME,
-            "AZURE_BLOB__ACCOUNT_KEY": AZURE_STORAGE_ACCOUNT_KEY,
-            "AZURE_BLOB__CONTAINER": AZURE_STORAGE_CONTAINER,
+            "AZURE_BLOB__CONTAINER": f"media-sync-test-{uuid.uuid4().hex[:8]}",
             "AZURE_BLOB__BLOB_PATH_PREFIX": "subPath",
         }
     )
@@ -1022,9 +958,24 @@ def test_azure_blob_backend(mc):
     main()
 
     driver = AzureBlobDriver(config)
-    blob_names = [b.name for b in driver.client.list_blobs()]
-    assert "subPath/img1.png" in blob_names
-    assert "subPath/images/img2.jpg" in blob_names
+    try:
+        blobs = {b.name for b in driver.client.list_blobs()}
+        assert blobs == {"subPath/img1.png", "subPath/images/img2.jpg"}
+        img1_url = driver.client.get_blob_client("subPath/img1.png").url
+    finally:
+        driver.client.delete_container()
+
+    # files in mergin project still exist (copy mode)
+    assert os.path.exists(os.path.join(work_project_dir, "img1.png"))
+    assert os.path.exists(os.path.join(work_project_dir, "images", "img2.jpg"))
+
+    # reference has been written and pushed to the server
+    gpkg_conn = sqlite3.connect(os.path.join(work_project_dir, "survey.gpkg"))
+    gpkg_cur = gpkg_conn.cursor()
+    gpkg_cur.execute("SELECT ext_url FROM notes WHERE photo = 'img1.png'")
+    assert gpkg_cur.fetchone()[0] == img1_url
+    gpkg_conn.close()
+    assert mc.project_info(full_project_name)["version"] == "v2"
 
 
 def _setup_recovery_test(mc, project_name, operation_mode):
