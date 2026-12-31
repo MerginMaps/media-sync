@@ -46,6 +46,11 @@ docker run -it \
 ```
 Make sure you have correct structure of your .gpkg file. Otherwise leave `REFERENCES` unset (no references are updated by default).
 
+If several features refer to the same file, all of them get the link. This includes features added after the file was synced, e.g. copies
+of another feature: they are updated in the next sync. For this, media-sync keeps a list of synced files next to the downloaded project
+(`.<project name>_synced_files.json`). With MOVE mode, mount a volume to `/tmp/mediasync` in the container if you want to keep the list
+when the container is replaced, e.g. after an upgrade.
+
 ## Using S3 backend
 To upload files to AWS S3 bucket, switch to `s3` driver:
 ```shell

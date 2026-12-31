@@ -194,6 +194,53 @@ class AuthTokenStore:
         self.path.unlink(missing_ok=True)
 
 
+class SyncedFiles:
+    """Remembers where media files were synced to, so that also references added later can be updated.
+    It is stored in the working directory next to the project, which may be downloaded again.
+    """
+
+    def __init__(self, working_dir: str, url: str, project_name: str):
+        name = project_name.split("/")[-1]
+        self.path = pathlib.Path(working_dir) / f".{name}_synced_files.json"
+        self.url = url
+        self.project_name = project_name
+
+    @classmethod
+    def from_config(cls) -> "SyncedFiles":
+        return cls(config.working_dir, config.mergin.url, config.mergin.project_name)
+
+    def load(self) -> typing.Dict[str, str]:
+        """Returns destinations of synced files by their path in the project"""
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+            if data["url"] != self.url or data["project_name"] != self.project_name:
+                return {}
+            return dict(data["files"])
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            logger.warning(f"Unable to read list of synced files: {e}")
+            return {}
+
+    def add(self, files: typing.Dict[str, str]) -> None:
+        if not files:
+            return
+        data = {
+            "url": self.url,
+            "project_name": self.project_name,
+            "files": {**self.load(), **files},
+        }
+        tmp_path = self.path.with_name(self.path.name + ".tmp")
+        try:
+            # the list is never partially written
+            with open(tmp_path, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp_path, self.path)
+        except OSError as e:
+            logger.warning(f"Unable to store list of synced files: {e}")
+
+
 def auth_token_expires_soon(mc: MerginClient) -> bool:
     return _token_expires_soon((mc._auth_session or {}).get("expire"))
 
@@ -402,8 +449,11 @@ def _push_changes(mc):
         files_to_upload += _pull_changes(mc)
 
 
-def _update_references(files):
-    """Update references to media files in reference table"""
+def _update_references(files, only_missing=False):
+    """Update references to media files in reference table
+    :param files: dict destinations of media files by local path
+    :param only_missing: in the copy mode, keep links which are already there
+    """
     for ref in config.references:
         reference_config = [
             ref.file,
@@ -438,6 +488,8 @@ def _update_references(files):
                         f"SET {_quote_identifier(ref.driver_path_column)}=:dest_column "
                         f"WHERE {_quote_identifier(ref.local_path_column)}=:file_path"
                     )
+                    if only_missing:
+                        sql += f" AND COALESCE({_quote_identifier(ref.driver_path_column)}, '')=''"
                 gpkg_cur.execute(sql, {"dest_column": dest, "file_path": file_path})
             gpkg_conn.commit()
             gpkg_conn.close()
@@ -445,14 +497,83 @@ def _update_references(files):
             raise MediaSyncError("SQLITE error: " + str(e))
 
 
+def _find_late_references(gpkg_cur, ref, synced_files):
+    """Find files which are already synced, but some features still wait for their link. These features were added
+    after the sync of the file, e.g. as copies of another feature.
+    :return: dict destinations of the files by local path
+    """
+    table = _quote_identifier(ref.table)
+    local = _quote_identifier(ref.local_path_column)
+    dest = _quote_identifier(ref.driver_path_column)
+
+    if config.operation_mode == "move":
+        gpkg_cur.execute(f"SELECT DISTINCT {local} FROM {table} WHERE {local} != ''")
+        # a file which is (again) in the project needs to be synced first
+        return {
+            path: synced_files[path]
+            for (path,) in gpkg_cur.fetchall()
+            if synced_files.get(path)
+            and not os.path.exists(os.path.join(project_dir(), path))
+        }
+
+    # other features may have the link even if the file was synced by older version
+    gpkg_cur.execute(
+        f"SELECT late.{local}, synced.{dest} FROM {table} AS late JOIN {table} AS synced ON late.{local} = synced.{local} "
+        f"WHERE late.{local} != '' AND COALESCE(late.{dest}, '') = '' AND COALESCE(synced.{dest}, '') != '' "
+        # the last one is used, i.e. link of the oldest feature
+        "ORDER BY synced.rowid DESC"
+    )
+    files = dict(gpkg_cur.fetchall())
+    gpkg_cur.execute(
+        f"SELECT DISTINCT {local} FROM {table} WHERE {local} != '' AND COALESCE({dest}, '') = ''"
+    )
+    for (path,) in gpkg_cur.fetchall():
+        if synced_files.get(path):
+            files[path] = synced_files[path]
+    return files
+
+
+def _update_late_references():
+    """Update references to media files which were added after the files had been synced
+    :return: bool True if there were any
+    """
+    synced_files = SyncedFiles.from_config().load()
+    late_files = {}
+    for ref in config.references:
+        if not all(
+            [ref.file, ref.table, ref.local_path_column, ref.driver_path_column]
+        ):
+            continue
+        gpkg_path = os.path.join(project_dir(), ref.file)
+        if not os.path.isfile(gpkg_path):
+            continue
+        try:
+            with contextlib.closing(sqlite3.connect(gpkg_path)) as gpkg_conn:
+                late_files.update(
+                    _find_late_references(gpkg_conn.cursor(), ref, synced_files)
+                )
+        except sqlite3.OperationalError as e:
+            raise MediaSyncError("SQLITE error: " + str(e))
+
+    if late_files:
+        logger.info(f"Found new references to {len(late_files)} files synced before")
+        _update_references(late_files, only_missing=True)
+    return bool(late_files)
+
+
 def media_sync_push(mc, driver, files):
-    if not files:
+    if not files and not config.references:
         return
     _check_has_working_dir()
     # media files pulled from server when push is retried need to be synced too
-    while files:
-        _sync_files(driver, files)
+    while True:
+        if files:
+            _sync_files(driver, files)
+        if not _update_late_references() and not files:
+            return
         files = _push_changes(mc)
+        if not files:
+            break
 
     logger.info("Sync finished")
 
@@ -477,6 +598,8 @@ def _sync_files(driver, files):
         except DriverError as e:
             logger.error(f"Failed to upload {file['path']}: " + str(e))
             continue
+
+    SyncedFiles.from_config().add(migrated_files)
 
     # update reference table (if applicable)
     _update_references(migrated_files)
@@ -512,9 +635,8 @@ def main():
 
         if not files_to_sync:
             logger.info("No files to sync")
-            return
 
-        # sync media files with external driver
+        # sync media files with external driver and update references
         media_sync_push(mc, driver, files_to_sync)
         logger.info("== Media sync done! ==")
     except MediaSyncError as err:
