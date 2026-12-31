@@ -7,6 +7,8 @@ import pytest
 from mergin import MerginClient, ClientError
 from config import config, S3_SETTINGS
 
+from .fake_graph import FakeGraph
+
 SERVER_URL = os.environ.get("TEST_MERGIN_URL")
 API_USER = os.environ.get("TEST_API_USERNAME")
 USER_PWD = os.environ.get("TEST_API_PASSWORD")
@@ -31,6 +33,12 @@ GOOGLE_DRIVE_FOLDER = os.environ.get("TEST_GOOGLE_DRIVE_FOLDER")
 GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE = os.environ.get(
     "TEST_GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE"
 )
+SHAREPOINT_SETTINGS = ["TENANT_ID", "CLIENT_ID", "CLIENT_SECRET", "SITE_URL"]
+# real SharePoint site, a small server with made-up answers is used if not set
+SHAREPOINT = {
+    f"SHAREPOINT__{key}": os.environ.get(f"TEST_SHAREPOINT_{key}")
+    for key in SHAREPOINT_SETTINGS
+}
 
 
 @pytest.fixture(scope="function")
@@ -55,9 +63,21 @@ def setup_config():
             "BASE_PATH": "",
             **{f"S3__{key.upper()}": "" for key in S3_SETTINGS},
             **{f"MINIO__{key.upper()}": "" for key in S3_SETTINGS},
+            **{f"SHAREPOINT__{key}": "" for key in SHAREPOINT_SETTINGS},
+            **{
+                f"SHAREPOINT__{key}": ""
+                for key in ["LIBRARY", "FOLDER", "LOGIN_URL", "GRAPH_URL"]
+            },
             "DAEMON__MAX_FAILED_RETRIES": 10,
         }
     )
+
+
+@pytest.fixture
+def fake_graph():
+    graph = FakeGraph()
+    yield graph
+    graph.close()
 
 
 def cleanup(mc, project, dirs):

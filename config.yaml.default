@@ -42,6 +42,22 @@ google_drive:
   folder:
   share_with:
 
+# SharePoint (driver: sharepoint), see docs/sharepoint-setup.md for how to register the app
+sharepoint:
+  # directory (tenant) ID, application (client) ID and client secret of your app in Microsoft Entra (required)
+  tenant_id:
+  client_id:
+  client_secret:
+  # address of the site, e.g. https://contoso.sharepoint.com/sites/Surveys (required)
+  site_url:
+  # name of the document library, the default one of the site is used if empty
+  library:
+  # optional folder within the library to store files in
+  folder:
+  # only for national clouds (e.g. US Government), leave empty otherwise
+  login_url:
+  graph_url:
+
 # Optional: write URLs of uploaded media files into GeoPackage tables.
 # Empty by default - uncomment and adjust the example below to enable it.
 references: []

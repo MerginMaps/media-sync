@@ -200,6 +200,31 @@ def test_config_s3_minio_compatibility():
         validate_config(config)
 
 
+def test_config_sharepoint():
+    """SharePoint driver settings, library and folder are optional"""
+    sharepoint_config = {
+        "DRIVER": "sharepoint",
+        "SHAREPOINT__TENANT_ID": "tenant",
+        "SHAREPOINT__CLIENT_ID": "client",
+        "SHAREPOINT__CLIENT_SECRET": "secret",
+        "SHAREPOINT__SITE_URL": "https://contoso.sharepoint.com/sites/Surveys",
+    }
+    _reset_config()
+    config.update(sharepoint_config)
+    validate_config(config)
+
+    for key in ["TENANT_ID", "CLIENT_ID", "CLIENT_SECRET", "SITE_URL"]:
+        config.update({**sharepoint_config, f"SHAREPOINT__{key}": ""})
+        with pytest.raises(
+            ConfigError, match="Config error: Incorrect SharePoint driver settings"
+        ):
+            validate_config(config)
+
+    config.update({**sharepoint_config, "SHAREPOINT__SITE_URL": "sites/Surveys"})
+    with pytest.raises(ConfigError, match="must be a full address"):
+        validate_config(config)
+
+
 def test_config_daemon_max_failed_retries():
     """`max_failed_retries` in `daemon` section must be a non-negative integer"""
     _reset_config()

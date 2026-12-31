@@ -9,11 +9,12 @@ License: MIT
 import os
 from pathlib import Path
 import shutil
+import time
 import typing
 import re
 import enum
 import mimetypes
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import quote, unquote, urlparse, urlunparse
 
 # IMPORTANT: mergin must be imported before boto3/botocore - keep this import first.
 # On import, mergin.client calls truststore.inject_into_ssl(), which replaces ssl.SSLContext.
@@ -31,6 +32,9 @@ from google.oauth2 import service_account
 from googleapiclient.discovery import build, Resource
 from googleapiclient.http import MediaFileUpload
 
+import requests
+from requests.exceptions import RequestException
+
 from log_functions import logger
 
 # standard AWS S3 endpoints - s3.amazonaws.com, s3.<region>.amazonaws.com or legacy s3-<region>.amazonaws.com
@@ -46,6 +50,7 @@ class DriverType(enum.Enum):
     # deprecated alias of S3
     MINIO = "minio"
     GOOGLE_DRIVE = "google_drive"
+    SHAREPOINT = "sharepoint"
 
     def __eq__(self, value):
         if isinstance(value, str):
@@ -361,6 +366,182 @@ class GoogleDriveDriver(Driver):
         return emails_to_share_with
 
 
+class SharePointDriver(Driver):
+    """Driver to handle connection to a document library in SharePoint, through Microsoft Graph"""
+
+    GRAPH_URL = "https://graph.microsoft.com"
+    LOGIN_URL = "https://login.microsoftonline.com"
+    # larger files would have to be uploaded in parts
+    MAX_SIZE = 250 * 1024 * 1024
+    MAX_ATTEMPTS = 5
+    MAX_WAIT = 300
+    TIMEOUT = (10, 300)
+
+    def __init__(self, config):
+        super(SharePointDriver, self).__init__(config)
+
+        # values are converted, a folder "2026" set with environment variable is a number
+        def setting(key, default=""):
+            return str(config.get(f"sharepoint.{key}") or default).strip()
+
+        self._client_id = setting("client_id")
+        self._client_secret = setting("client_secret")
+        self._token_url = (
+            setting("login_url", self.LOGIN_URL).rstrip("/")
+            + f"/{setting('tenant_id')}/oauth2/v2.0/token"
+        )
+        self._api_url = setting("graph_url", self.GRAPH_URL).rstrip("/") + "/v1.0"
+        self._token = None
+        self._token_expires = 0
+        self._session = requests.Session()
+
+        self.folder = setting("folder").strip("/")
+        # folders which exist for sure
+        self._folders = set()
+
+        try:
+            drive_id = self._find_library(setting("site_url"), setting("library"))
+        except (RequestException, KeyError, ValueError) as e:
+            raise DriverError("SharePoint driver init error: " + str(e))
+        self._root_url = f"{self._api_url}/drives/{drive_id}/root"
+
+    def upload_file(self, src: str, obj_path: str) -> str:
+        path = f"{self.folder}/{obj_path}" if self.folder else obj_path
+        try:
+            if os.path.getsize(src) > self.MAX_SIZE:
+                raise DriverError(f"SharePoint driver error: {src} is over 250 MB")
+            self._ensure_folder(os.path.dirname(path))
+            with open(src, "rb") as data:
+                item = self._request(
+                    "PUT",
+                    self._item_url(path) + "/content",
+                    data=data.read(),
+                    headers={"Content-Type": guess_content_type(src)},
+                )
+            return item["webUrl"]
+        except (RequestException, OSError, KeyError, ValueError) as e:
+            raise DriverError("SharePoint driver error: " + str(e))
+        except DriverError:
+            # somebody may have deleted a folder
+            self._folders.clear()
+            raise
+
+    def _find_library(self, site_url: str, library: str) -> str:
+        """Return ID of the document library, the default one of the site if `library` is not set"""
+        site = urlparse(site_url)
+        site_path = quote(unquote(site.path).strip("/"))
+        site_id = self._request(
+            "GET",
+            f"{self._api_url}/sites/"
+            + (f"{site.hostname}:/{site_path}" if site_path else "root"),
+        )["id"]
+        if not library:
+            return self._request("GET", f"{self._api_url}/sites/{site_id}/drive")["id"]
+
+        names = []
+        url = f"{self._api_url}/sites/{site_id}/drives"
+        while url:
+            page = self._request("GET", url)
+            for drive in page["value"]:
+                if drive["name"].casefold() == library.casefold():
+                    return drive["id"]
+                names.append(drive["name"])
+            url = page.get("@odata.nextLink")
+        raise DriverError(
+            f"SharePoint driver init error: no document library '{library}', the site has: {', '.join(names)}"
+        )
+
+    def _item_url(self, path: str) -> str:
+        return f"{self._root_url}:/{quote(path)}:" if path else self._root_url
+
+    def _ensure_folder(self, path: str) -> None:
+        """Create missing folders on the way to `path`"""
+        parent = ""
+        for name in filter(None, path.split("/")):
+            folder = f"{parent}/{name}" if parent else name
+            if folder not in self._folders:
+                self._request(
+                    "POST",
+                    self._item_url(parent) + "/children",
+                    # conflict means that the folder is already there
+                    accept=(409,),
+                    json={
+                        "name": name,
+                        "folder": {},
+                        "@microsoft.graph.conflictBehavior": "fail",
+                    },
+                )
+                self._folders.add(folder)
+            parent = folder
+
+    def _get_token(self) -> str:
+        """Sign in as the app, the token is valid for about an hour"""
+        if not self._token or time.monotonic() > self._token_expires:
+            answer = self._request(
+                "POST",
+                self._token_url,
+                signed_in=False,
+                data={
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
+                    "scope": self._api_url.removesuffix("/v1.0") + "/.default",
+                    "grant_type": "client_credentials",
+                },
+            )
+            self._token = answer["access_token"]
+            self._token_expires = time.monotonic() + int(answer["expires_in"]) - 300
+        return self._token
+
+    def _request(
+        self, method, url, signed_in=True, accept=(), headers=None, **kwargs
+    ) -> dict:
+        """Send a request and return JSON of the answer. Temporary errors are retried, as Microsoft asks for."""
+        renewed = False
+        for attempt in range(1, self.MAX_ATTEMPTS + 1):
+            is_last = attempt == self.MAX_ATTEMPTS
+            all_headers = dict(headers or {})
+            if signed_in:
+                all_headers["Authorization"] = f"Bearer {self._get_token()}"
+            try:
+                response = self._session.request(
+                    method, url, headers=all_headers, timeout=self.TIMEOUT, **kwargs
+                )
+            except (requests.ConnectionError, requests.Timeout):
+                if is_last:
+                    raise
+                time.sleep(2**attempt)
+                continue
+
+            if response.ok or response.status_code in accept:
+                return response.json() if response.content else {}
+            if response.status_code == 401 and signed_in and not renewed:
+                renewed = True
+                self._token = None
+                continue
+            if response.status_code in (429, 500, 502, 503, 504) and not is_last:
+                wait = response.headers.get("Retry-After", "")
+                time.sleep(
+                    min(int(wait), self.MAX_WAIT) if wait.isdigit() else 2**attempt
+                )
+                continue
+            raise DriverError(self._describe_error(response))
+        raise DriverError("SharePoint driver error: signing in failed repeatedly")
+
+    @staticmethod
+    def _describe_error(response) -> str:
+        """Reason why a request was refused, sign-in has it in a different form than the rest"""
+        try:
+            answer = response.json()
+            error = answer["error"]
+            if isinstance(error, dict):
+                reason = f"{error.get('code')}: {error.get('message')}"
+            else:
+                reason = f"{error}: {answer.get('error_description')}"
+        except (ValueError, KeyError, TypeError):
+            reason = response.reason
+        return f"SharePoint driver error: {response.status_code} {reason}"
+
+
 def create_driver(config):
     """Create driver object based on type defined in config"""
     driver = None
@@ -370,4 +551,6 @@ def create_driver(config):
         driver = S3Driver(config)
     elif config.driver == DriverType.GOOGLE_DRIVE:
         driver = GoogleDriveDriver(config)
+    elif config.driver == DriverType.SHAREPOINT:
+        driver = SharePointDriver(config)
     return driver
