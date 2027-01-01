@@ -100,6 +100,37 @@ In previous releases (0.5.0 and older) we used MinIO as the default storage obje
 ## Using Google Drive backend
 For setup instructions and more details, please refer to our [Google Drive guide](google-drive-setup.md).
 
+## Using SharePoint backend
+Follow our [SharePoint guide](sharepoint-setup.md) to register an app and let it use your site, then switch to `sharepoint` driver:
+```shell
+docker run -it \
+  --name mergin-media-sync \
+  -e MERGIN__USERNAME=john \
+  -e MERGIN__PASSWORD=myStrongPassword \
+  -e MERGIN__PROJECT_NAME=john/my_project \
+  -e DRIVER=sharepoint \
+  -e SHAREPOINT__TENANT_ID=tenant-id \
+  -e SHAREPOINT__CLIENT_ID=client-id \
+  -e SHAREPOINT__CLIENT_SECRET=client-secret \
+  -e SHAREPOINT__SITE_URL=https://contoso.sharepoint.com/sites/Surveys \
+  -e SHAREPOINT__FOLDER=photos \
+  lutraconsulting/mergin-media-sync python3 media_sync_daemon.py
+```
+
+| Setting | Description |
+|---|---|
+| `SHAREPOINT__TENANT_ID`, `SHAREPOINT__CLIENT_ID` | Directory (tenant) ID and application (client) ID of your app (required). |
+| `SHAREPOINT__CLIENT_SECRET` | Value of the client secret (required). It expires, see the guide. |
+| `SHAREPOINT__SITE_URL` | Address of the site (required). |
+| `SHAREPOINT__LIBRARY` | Name of the document library as you see it on the site. The default library is used if not set. |
+| `SHAREPOINT__FOLDER` | Optional folder within the library to store files in. Missing folders are created. |
+| `SHAREPOINT__LOGIN_URL`, `SHAREPOINT__GRAPH_URL` | Only for national clouds, e.g. `https://login.microsoftonline.us` and `https://graph.microsoft.us`. |
+
+**Who can open the files:** people who have access to the site. Links written to your project (`REFERENCES`) lead to the files on the site and ask others to sign in. Media-sync does not create any public links.
+
+SharePoint does not accept some file names, e.g. with `"`, `*`, `:`, `<`, `>`, `?`, `|` or with a space at the start or the end. Such files, and files over 250 MB, are skipped with an error in the log.
+It does not distinguish upper and lower case either: if there are both `Tree.jpg` and `tree.jpg`, the second one is skipped and stays in your project.
+
 ## Running without Docker
 
 1. set up configuration in config.yaml  (see [config.yaml.default](../config.yaml.default) for a sample)

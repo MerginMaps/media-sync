@@ -15,7 +15,13 @@ from datetime import datetime, timezone
 
 from mergin import MerginClient, MerginProject, ClientError
 
-from drivers import S3Driver, LocalDriver, GoogleDriveDriver, DriverError
+from drivers import (
+    S3Driver,
+    LocalDriver,
+    GoogleDriveDriver,
+    SharePointDriver,
+    DriverError,
+)
 from media_sync import (
     main,
     config,
@@ -43,6 +49,7 @@ from .conftest import (
     AWS_SECRET_ACCESS_KEY,
     GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE,
     GOOGLE_DRIVE_FOLDER,
+    SHAREPOINT,
     cleanup,
     prepare_mergin_project,
 )
@@ -904,6 +911,59 @@ def test_google_drive_backend(mc):
 
     assert "img1.png" in google_drive_files
     assert "images/img2.jpg" in google_drive_files
+
+    # files in mergin project still exist (copy mode)
+    assert os.path.exists(os.path.join(work_project_dir, "img1.png"))
+    assert os.path.exists(os.path.join(work_project_dir, "images", "img2.jpg"))
+
+
+def test_sharepoint_backend(mc, fake_graph):
+    """Test media sync connected to SharePoint, links to files are written to references"""
+    project_name = "mediasync_test_sharepoint"
+    full_project_name = WORKSPACE + "/" + project_name
+    work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
+
+    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir)])
+    prepare_mergin_project(mc, full_project_name)
+
+    config.update(
+        {
+            "MERGIN__PROJECT_NAME": full_project_name,
+            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "OPERATION_MODE": "copy",
+            "REFERENCES": [
+                {
+                    "file": "survey.gpkg",
+                    "table": "notes",
+                    "local_path_column": "photo",
+                    "driver_path_column": "ext_url",
+                }
+            ],
+            "DRIVER": "sharepoint",
+            **(SHAREPOINT if all(SHAREPOINT.values()) else fake_graph.settings()),
+            "SHAREPOINT__FOLDER": f"media-sync-test-{uuid.uuid4().hex[:8]}",
+        }
+    )
+
+    main()
+
+    driver = SharePointDriver(config)
+    try:
+        for name in ("img1.png", "images/img2.jpg"):
+            item = driver._request("GET", f"{driver._root_url}:/{driver.folder}/{name}")
+            assert item["size"] == os.path.getsize(os.path.join(work_project_dir, name))
+
+        gpkg_conn = sqlite3.connect(os.path.join(work_project_dir, "survey.gpkg"))
+        gpkg_cur = gpkg_conn.cursor()
+        gpkg_cur.execute("SELECT ext_url FROM notes WHERE photo = 'img1.png'")
+        url = gpkg_cur.fetchone()[0]
+        gpkg_conn.close()
+        assert url.startswith("https://") and url.endswith(f"/{driver.folder}/img1.png")
+        # the link stays when the file is uploaded again
+        img1 = os.path.join(work_project_dir, "img1.png")
+        assert driver.upload_file(img1, "img1.png") == url
+    finally:
+        driver._request("DELETE", f"{driver._root_url}:/{driver.folder}")
 
     # files in mergin project still exist (copy mode)
     assert os.path.exists(os.path.join(work_project_dir, "img1.png"))

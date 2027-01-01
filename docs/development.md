@@ -39,6 +39,16 @@ and get objects in it, uploaded test files are not deleted):
   export TEST_AWS_SECRET_ACCESS_KEY=<secret-key>
 ```
 
+Tests of SharePoint driver use a small server with made-up answers, started by the tests. To run `test_sharepoint_backend` with a real site,
+register an app (see the [SharePoint guide](sharepoint-setup.md)). Files are uploaded to a new folder, which is deleted at the end:
+```shell
+  export TEST_SHAREPOINT_TENANT_ID=<tenant-id>
+  export TEST_SHAREPOINT_CLIENT_ID=<client-id>
+  export TEST_SHAREPOINT_CLIENT_SECRET=<client-secret>
+  export TEST_SHAREPOINT_SITE_URL=<site-url>
+  pipenv run pytest test/test_sync.py -k sharepoint
+```
+
 ## Releasing new version
 
 1. Update `version.py`

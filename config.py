@@ -92,6 +92,7 @@ def validate_config(config):
         or config.driver == DriverType.S3
         or config.driver == DriverType.MINIO
         or config.driver == DriverType.GOOGLE_DRIVE
+        or config.driver == DriverType.SHAREPOINT
     ):
         raise ConfigError("Config error: Unsupported driver")
 
@@ -150,6 +151,17 @@ def validate_config(config):
         and hasattr(config.google_drive, "share_with")
     ):
         raise ConfigError("Config error: Incorrect GoogleDrive driver settings")
+
+    if config.driver == DriverType.SHAREPOINT:
+        if not all(
+            config.get(f"sharepoint.{key}")
+            for key in ["tenant_id", "client_id", "client_secret", "site_url"]
+        ):
+            raise ConfigError("Config error: Incorrect SharePoint driver settings")
+        if not str(config.sharepoint.site_url).startswith("https://"):
+            raise ConfigError(
+                "Config error: SharePoint `site_url` must be a full address, e.g. https://contoso.sharepoint.com/sites/Surveys"
+            )
 
 
 def update_config_path(
