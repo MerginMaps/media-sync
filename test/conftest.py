@@ -32,6 +32,10 @@ GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE = os.environ.get(
     "TEST_GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE"
 )
 
+DROPBOX_APP_KEY = os.environ.get("TEST_DROPBOX_APP_KEY")
+DROPBOX_APP_SECRET = os.environ.get("TEST_DROPBOX_APP_SECRET")
+DROPBOX_REFRESH_TOKEN = os.environ.get("TEST_DROPBOX_REFRESH_TOKEN")
+
 
 @pytest.fixture(scope="function")
 def mc() -> MerginClient:
@@ -55,6 +59,10 @@ def setup_config():
             "BASE_PATH": "",
             **{f"S3__{key.upper()}": "" for key in S3_SETTINGS},
             **{f"MINIO__{key.upper()}": "" for key in S3_SETTINGS},
+            "DROPBOX__APP_KEY": "",
+            "DROPBOX__APP_SECRET": "",
+            "DROPBOX__REFRESH_TOKEN": "",
+            "DROPBOX__FOLDER": "",
             "DAEMON__MAX_FAILED_RETRIES": 10,
         }
     )

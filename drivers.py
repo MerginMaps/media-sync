@@ -13,7 +13,7 @@ import typing
 import re
 import enum
 import mimetypes
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 # IMPORTANT: mergin must be imported before boto3/botocore - keep this import first.
 # On import, mergin.client calls truststore.inject_into_ssl(), which replaces ssl.SSLContext.
@@ -26,6 +26,12 @@ import boto3
 from boto3.exceptions import S3UploadFailedError
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import BotoCoreError, ClientError
+
+import dropbox
+from dropbox.exceptions import ApiError, DropboxException
+from dropbox.files import GetMetadataError, WriteMode
+from dropbox.sharing import CreateSharedLinkWithSettingsError
+from requests.exceptions import RequestException
 
 from google.oauth2 import service_account
 from googleapiclient.discovery import build, Resource
@@ -46,6 +52,7 @@ class DriverType(enum.Enum):
     # deprecated alias of S3
     MINIO = "minio"
     GOOGLE_DRIVE = "google_drive"
+    DROPBOX = "dropbox"
 
     def __eq__(self, value):
         if isinstance(value, str):
@@ -361,6 +368,98 @@ class GoogleDriveDriver(Driver):
         return emails_to_share_with
 
 
+class DropboxDriver(Driver):
+    """Driver to handle connection to Dropbox"""
+
+    def __init__(self, config):
+        super(DropboxDriver, self).__init__(config)
+
+        # normalize to /folder (no trailing slash)
+        folder = (config.dropbox.get("folder") or "").strip("/")
+        self.folder = f"/{folder}" if folder else ""
+        # anyone with a shared link can open the file, so links are created only if they are written to references
+        self.create_links = any(
+            all([ref.file, ref.table, ref.local_path_column, ref.driver_path_column])
+            for ref in config.references
+        )
+        # files uploaded so far, Dropbox does not distinguish upper and lower case
+        self._uploaded = {}
+
+        try:
+            self.client = dropbox.Dropbox(
+                app_key=config.dropbox.app_key,
+                app_secret=config.dropbox.app_secret,
+                oauth2_refresh_token=config.dropbox.refresh_token,
+            )
+            self.client.users_get_current_account()
+        except Exception as e:
+            raise DriverError("Dropbox driver init error: " + str(e))
+
+    def upload_file(self, src: str, obj_path: str) -> str:
+        dest_path = f"{self.folder}/{obj_path}"
+        try:
+            self._check_name(dest_path)
+            with open(src, "rb") as data:
+                self.client.files_upload(
+                    data.read(), dest_path, mode=WriteMode.overwrite
+                )
+            self._uploaded[dest_path.casefold()] = dest_path
+            return self._get_shared_link(dest_path) if self.create_links else dest_path
+        except (DropboxException, RequestException) as e:
+            raise DriverError("Dropbox driver error: " + str(e))
+
+    def _check_name(self, path: str) -> None:
+        """Refuse to replace another file whose name differs only in upper and lower case, it may be the only copy"""
+        other = self._uploaded.get(path.casefold())
+        if other is None:
+            # it may have been uploaded before media sync was started
+            folder, name = os.path.split(path)
+            try:
+                existing = self.client.files_get_metadata(path).name
+                if existing.casefold() == name.casefold():
+                    other = os.path.join(folder, existing)
+            except ApiError as e:
+                if not (
+                    isinstance(e.error, GetMetadataError)
+                    and e.error.get_path().is_not_found()
+                ):
+                    raise
+        if other not in (None, path):
+            raise DriverError(
+                f"Dropbox driver error: {path} would replace {other}, "
+                "Dropbox does not distinguish upper and lower case"
+            )
+
+    def _get_shared_link(self, path: str) -> str:
+        """Return a direct-download shared link for the given Dropbox path"""
+        try:
+            url = self.client.sharing_create_shared_link_with_settings(path).url
+        except ApiError as e:
+            if not (
+                isinstance(e.error, CreateSharedLinkWithSettingsError)
+                and e.error.is_shared_link_already_exists()
+            ):
+                raise
+            # the existing link is usually part of the error, but it is not guaranteed
+            existing = e.error.get_shared_link_already_exists()
+            if existing is not None and existing.is_metadata():
+                url = existing.get_metadata().url
+            else:
+                links = self.client.sharing_list_shared_links(
+                    path=path, direct_only=True
+                ).links
+                if not links:
+                    raise DriverError(
+                        f"Dropbox driver error: could not retrieve shared link for {path}"
+                    )
+                url = links[0].url
+
+        # dl=0 opens a preview page, dl=1 the file itself, other parameters (rlkey) are needed to open the link
+        parsed = urlparse(url)
+        query = {**dict(parse_qsl(parsed.query)), "dl": "1"}
+        return urlunparse(parsed._replace(query=urlencode(query)))
+
+
 def create_driver(config):
     """Create driver object based on type defined in config"""
     driver = None
@@ -370,4 +469,6 @@ def create_driver(config):
         driver = S3Driver(config)
     elif config.driver == DriverType.GOOGLE_DRIVE:
         driver = GoogleDriveDriver(config)
+    elif config.driver == DriverType.DROPBOX:
+        driver = DropboxDriver(config)
     return driver

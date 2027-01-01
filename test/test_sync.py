@@ -10,12 +10,13 @@ import pytest
 import os
 import shutil
 import sqlite3
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 
 from mergin import MerginClient, MerginProject, ClientError
 
-from drivers import S3Driver, LocalDriver, GoogleDriveDriver, DriverError
+from drivers import S3Driver, LocalDriver, GoogleDriveDriver, DropboxDriver, DriverError
 from media_sync import (
     main,
     config,
@@ -43,6 +44,9 @@ from .conftest import (
     AWS_SECRET_ACCESS_KEY,
     GOOGLE_DRIVE_SERVICE_ACCOUNT_FILE,
     GOOGLE_DRIVE_FOLDER,
+    DROPBOX_APP_KEY,
+    DROPBOX_APP_SECRET,
+    DROPBOX_REFRESH_TOKEN,
     cleanup,
     prepare_mergin_project,
 )
@@ -904,6 +908,68 @@ def test_google_drive_backend(mc):
 
     assert "img1.png" in google_drive_files
     assert "images/img2.jpg" in google_drive_files
+
+    # files in mergin project still exist (copy mode)
+    assert os.path.exists(os.path.join(work_project_dir, "img1.png"))
+    assert os.path.exists(os.path.join(work_project_dir, "images", "img2.jpg"))
+
+
+@pytest.mark.skipif(
+    not (DROPBOX_APP_KEY and DROPBOX_APP_SECRET and DROPBOX_REFRESH_TOKEN),
+    reason="Dropbox app for testing is not configured",
+)
+def test_dropbox_backend(mc):
+    """Test media sync connected to Dropbox, links to files are written to references"""
+    project_name = "mediasync_test_dropbox"
+    full_project_name = WORKSPACE + "/" + project_name
+    work_project_dir = os.path.join(TMP_DIR, project_name + "_work", project_name)
+
+    cleanup(mc, full_project_name, [os.path.dirname(work_project_dir)])
+    prepare_mergin_project(mc, full_project_name)
+
+    config.update(
+        {
+            "MERGIN__PROJECT_NAME": full_project_name,
+            "WORKING_DIR": os.path.dirname(work_project_dir),
+            "OPERATION_MODE": "copy",
+            "REFERENCES": [
+                {
+                    "file": "survey.gpkg",
+                    "table": "notes",
+                    "local_path_column": "photo",
+                    "driver_path_column": "ext_url",
+                }
+            ],
+            "DRIVER": "dropbox",
+            "DROPBOX__APP_KEY": DROPBOX_APP_KEY,
+            "DROPBOX__APP_SECRET": DROPBOX_APP_SECRET,
+            "DROPBOX__REFRESH_TOKEN": DROPBOX_REFRESH_TOKEN,
+            "DROPBOX__FOLDER": f"media-sync-test-{uuid.uuid4().hex[:8]}",
+        }
+    )
+
+    main()
+
+    driver = DropboxDriver(config)
+    try:
+        entries = driver.client.files_list_folder(driver.folder, recursive=True).entries
+        files = {entry.path_display for entry in entries}
+        assert f"{driver.folder}/img1.png" in files
+        assert f"{driver.folder}/images/img2.jpg" in files
+
+        gpkg_conn = sqlite3.connect(os.path.join(work_project_dir, "survey.gpkg"))
+        gpkg_cur = gpkg_conn.cursor()
+        gpkg_cur.execute("SELECT ext_url FROM notes WHERE photo = 'img1.png'")
+        url = gpkg_cur.fetchone()[0]
+        gpkg_conn.close()
+
+        # the link leads to the file itself, and the same link is used when the file is uploaded again
+        img1 = os.path.join(work_project_dir, "img1.png")
+        with urllib.request.urlopen(url) as response, open(img1, "rb") as f:
+            assert response.read() == f.read()
+        assert driver.upload_file(img1, "img1.png") == url
+    finally:
+        driver.client.files_delete_v2(driver.folder)
 
     # files in mergin project still exist (copy mode)
     assert os.path.exists(os.path.join(work_project_dir, "img1.png"))

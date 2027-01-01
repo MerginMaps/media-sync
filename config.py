@@ -92,6 +92,7 @@ def validate_config(config):
         or config.driver == DriverType.S3
         or config.driver == DriverType.MINIO
         or config.driver == DriverType.GOOGLE_DRIVE
+        or config.driver == DriverType.DROPBOX
     ):
         raise ConfigError("Config error: Unsupported driver")
 
@@ -150,6 +151,12 @@ def validate_config(config):
         and hasattr(config.google_drive, "share_with")
     ):
         raise ConfigError("Config error: Incorrect GoogleDrive driver settings")
+
+    if config.driver == DriverType.DROPBOX and not all(
+        config.get(f"dropbox.{key}")
+        for key in ["app_key", "app_secret", "refresh_token"]
+    ):
+        raise ConfigError("Config error: Incorrect Dropbox driver settings")
 
 
 def update_config_path(

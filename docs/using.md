@@ -100,6 +100,34 @@ In previous releases (0.5.0 and older) we used MinIO as the default storage obje
 ## Using Google Drive backend
 For setup instructions and more details, please refer to our [Google Drive guide](google-drive-setup.md).
 
+## Using Dropbox backend
+Follow our [Dropbox guide](dropbox-setup.md) to create an app and get its credentials, then switch to `dropbox` driver:
+```shell
+docker run -it \
+  --name mergin-media-sync \
+  -e MERGIN__USERNAME=john \
+  -e MERGIN__PASSWORD=myStrongPassword \
+  -e MERGIN__PROJECT_NAME=john/my_project \
+  -e DRIVER=dropbox \
+  -e DROPBOX__APP_KEY=app-key \
+  -e DROPBOX__APP_SECRET=app-secret \
+  -e DROPBOX__REFRESH_TOKEN=refresh-token \
+  -e DROPBOX__FOLDER=mediasync \
+  lutraconsulting/mergin-media-sync python3 media_sync_daemon.py
+```
+
+| Setting | Description |
+|---|---|
+| `DROPBOX__APP_KEY`, `DROPBOX__APP_SECRET` | Key and secret of your Dropbox app (required). |
+| `DROPBOX__REFRESH_TOKEN` | Refresh token of the Dropbox account to store files in (required). |
+| `DROPBOX__FOLDER` | Optional folder to store files in, files are stored in the root of Dropbox (or of the app folder) by default. |
+
+**Who can open the files:** if `REFERENCES` are set, a shared link is created for each file and written to your project. Anyone who has the link can open the file without signing in, unless your Dropbox team restricts links. Without `REFERENCES` no links are created and the files stay private.
+
+Dropbox does not distinguish upper and lower case: if there are both `Tree.jpg` and `tree.jpg`, the second one is skipped with an error in the log and stays in your project.
+
+Files larger than 150 MB are not supported.
+
 ## Running without Docker
 
 1. set up configuration in config.yaml  (see [config.yaml.default](../config.yaml.default) for a sample)
